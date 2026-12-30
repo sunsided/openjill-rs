@@ -23,6 +23,8 @@ pub enum MessageType {
     InventoryPoint,
     /// Text for the status bar overlay.
     StatusBarText,
+    /// Text for the status bar overlay that a player sees only once per run.
+    HintText,
     /// Open the text box with a VCL text; the payload is its position among the
     /// non-empty texts.
     MessageBox,

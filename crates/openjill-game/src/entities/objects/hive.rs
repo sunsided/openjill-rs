@@ -113,10 +113,7 @@ impl ObjectEntity for HiveEntity {
         if self.dead {
             if !self.score_dispatched {
                 self.score_dispatched = true;
-                dispatcher.send(
-                    MessageType::InventoryPoint,
-                    MessagePayload::Count(SCORE_VALUE),
-                );
+                super::point::award(SCORE_VALUE, self.x, self.y, dispatcher);
             }
             return;
         }

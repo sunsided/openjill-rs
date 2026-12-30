@@ -132,10 +132,8 @@ impl ObjectEntity for AppleEntity {
             );
             return;
         }
-        dispatcher.send(
-            MessageType::InventoryPoint,
-            MessagePayload::Count(APPLE_POINTS),
-        );
+        super::point::award(APPLE_POINTS, self.x, self.y, dispatcher);
+        super::send_hint("APPLES GIVE YOU HEALTH", dispatcher);
         dispatcher.send(
             MessageType::InventoryLife,
             MessagePayload::Count(APPLE_LIFE),

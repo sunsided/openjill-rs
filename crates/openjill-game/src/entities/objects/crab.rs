@@ -12,8 +12,8 @@
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload, MessageType,
-    ObjectEntity, Rect, RenderCommand, RuntimeState,
+    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, ObjectEntity, Rect, RenderCommand,
+    RuntimeState,
 };
 use openjill_data::jn::JnObject;
 
@@ -107,10 +107,7 @@ impl ObjectEntity for CrabEntity {
         if self.dead {
             if !self.score_dispatched {
                 self.score_dispatched = true;
-                dispatcher.send(
-                    MessageType::InventoryPoint,
-                    MessagePayload::Count(SCORE_VALUE),
-                );
+                super::point::award(SCORE_VALUE, self.x, self.y, dispatcher);
             }
             return;
         }

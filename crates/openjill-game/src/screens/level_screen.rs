@@ -34,15 +34,18 @@ use openjill_data::vcl::VclTextEntry;
 use crate::asset_cache::AssetCache;
 use crate::entities::backgrounds::looks::CellLooks;
 use crate::entities::objects::blade::BLADE_TYPE;
+use crate::entities::objects::bubbles::BUBBLES_TYPE;
 use crate::entities::objects::enemy_shared::slide_x;
 use crate::entities::objects::firebird_player::{FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE};
 use crate::entities::objects::firebird_weapon::FIREBIRD_WEAPON_TYPE;
 use crate::entities::objects::flame::{FLAME_H, FLAME_TYPE, FLAME_W};
 use crate::entities::objects::hit_fire::HIT_FIRE_TYPE;
 use crate::entities::objects::player::PLAYER_TYPE;
+use crate::entities::objects::point::POINT_TYPE;
 use crate::entities::objects::{
-    BeesEntity, BladeEntity, BulletEntity, FirebirdPlayerEntity, FirebirdWeaponEntity, FlameEntity,
-    HitFireEntity, PlayerEntity, ScatterParticleEntity,
+    BeesEntity, BladeEntity, BubblesEntity, BulletEntity, FirebirdPlayerEntity,
+    FirebirdWeaponEntity, FlameEntity, HitFireEntity, PlayerEntity, PointEntity,
+    ScatterParticleEntity,
 };
 use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::jn_object_layer::render_jn_text_layer;
@@ -367,6 +370,8 @@ enum StatusUpdate {
     Item(InventoryObject, bool),
     /// Status-bar text replacement from a `StatusBarText` message payload.
     Text(String),
+    /// Message bar text that is shown only once.
+    Hint(String),
     /// Position of the VCL text a `MessageBox` message opens.
     MessageBox(i32),
 }
@@ -736,6 +741,7 @@ impl LevelScreen {
                 MessageType::InventoryLife,
                 MessageType::InventoryItem,
                 MessageType::StatusBarText,
+                MessageType::HintText,
                 MessageType::MessageBox,
             ] {
                 target.subscribe(
@@ -1231,6 +1237,11 @@ impl LevelScreen {
                     xd,
                     yd,
                 )),
+                BUBBLES_TYPE => {
+                    let item = JnObject::spawned(object_type, x as u16, y as u16, 8, 8);
+                    Box::new(BubblesEntity::from_record(&item, &self.dma))
+                }
+                POINT_TYPE => Box::new(PointEntity::showing(xd, x, y)),
                 other => {
                     eprintln!("openjill-game: cannot spawn objects of type {other}");
                     continue;
@@ -1330,6 +1341,24 @@ impl LevelScreen {
     /// (always the first record) ends up in front of everything.
     fn draw_objects(&mut self) -> Vec<RenderCommand> {
         let mut commands = Vec::new();
+        if let Some(label) = self
+            .jn
+            .objects()
+            .iter()
+            .find(|obj| obj.object_type() == MAP_LABEL_TYPE)
+        {
+            let letters = MAP_LABEL_LETTERS[usize::from(label.x_speed() > 0)].clone();
+            for (tile, column) in letters.zip(0..) {
+                commands.push(RenderCommand::Blit {
+                    tileset: MAP_LABEL_TILESET,
+                    tile,
+                    x: GAME_AREA_X + BLOCK_SIZE_I * (1 + column),
+                    y: GAME_AREA_Y + 4,
+                    opaque: false,
+                    clip: Some(GAME_AREA_CLIP),
+                });
+            }
+        }
         let game_rect = viewport_game_rect(self.viewport_x, self.viewport_y);
         for obj in self.objects.iter().rev() {
             let bbox = obj.bounding_box();
@@ -1535,6 +1564,12 @@ impl LevelScreen {
                 StatusUpdate::Text(text) => {
                     self.status_text = Some(text);
                     self.status_text_ticks = LEVEL_MESSAGE_TICKS;
+                }
+                StatusUpdate::Hint(text) => {
+                    if !state.seen_hints.contains(&text) {
+                        state.seen_hints.push(text.clone());
+                        self.show_status(&text);
+                    }
                 }
                 StatusUpdate::MessageBox(id) => {
                     self.text_box = usize::try_from(id)
@@ -2280,6 +2315,7 @@ impl MessageHandler for StatusInboxHandler {
             (MessageType::StatusBarText, MessagePayload::Text(text)) => {
                 StatusUpdate::Text(text.clone())
             }
+            (MessageType::HintText, MessagePayload::Text(text)) => StatusUpdate::Hint(text.clone()),
             (MessageType::MessageBox, MessagePayload::Count(id)) => StatusUpdate::MessageBox(*id),
             _ => return,
         };
@@ -2438,9 +2474,43 @@ fn translate_object_command(cmd: RenderCommand, viewport_x: i32, viewport_y: i32
                 }
             })),
         },
+        // Glyphs cannot be clipped, so the renderer drops those that leave the
+        // game area: they get a position off the screen.
+        RenderCommand::BlitGlyph {
+            tileset,
+            tile,
+            x,
+            y,
+            color_index,
+        } => {
+            let (x, y) = (GAME_AREA_X + x + viewport_x, GAME_AREA_Y + y + viewport_y);
+            let inside = (GAME_AREA_X..=GAME_AREA_X + GAME_AREA_W as i32 - BLOCK_SIZE_I)
+                .contains(&x)
+                && (GAME_AREA_Y..=GAME_AREA_Y + GAME_AREA_H as i32 - BLOCK_SIZE_I).contains(&y);
+            RenderCommand::BlitGlyph {
+                tileset,
+                tile,
+                x: if inside { x } else { -BLOCK_SIZE_I },
+                y,
+                color_index,
+            }
+        }
         other => other,
     }
 }
+
+/// JN object type of the label in the corner of the map.
+const MAP_LABEL_TYPE: u8 = 67;
+
+/// Tileset with the letters of the label.
+///
+/// REVERSE-ENGINEERED: `DemoMapManager`.
+const MAP_LABEL_TILESET: u8 = 3;
+
+/// Letter tiles of the two labels: "DEMO", and "MAP" for a positive `x_speed`.
+///
+/// REVERSE-ENGINEERED: `DemoMapManager`.
+const MAP_LABEL_LETTERS: [std::ops::Range<u16>; 2] = [16..20, 20..23];
 
 /// Horizontal range of the player's left edge in the game area that does not
 /// scroll the view.

@@ -5,10 +5,8 @@
 //! bonus dispatches an `InventoryItem(<mapped>, add)` message on touch and
 //! flags itself for removal.
 //!
-//! The Java port also supports "don't remove" categories (Jill, Frog,
-//! Firebird, Fish) that transform the player instead of granting an item;
-//! that flow lands with the player-form-switch work in issue 63.  For now
-//! every bonus simply grants an inventory entry and removes itself.
+//! The "don't remove" bonuses stay: Jill and Firebird change the player's form,
+//! Frog and Fish are given once.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -93,9 +91,18 @@ impl ObjectEntity for BonusEntity {
 
     /// Dispatches the resolved inventory pickup and flags the entity for
     /// removal.
-    fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
+    fn on_touch(&mut self, state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
         if self.removed {
             return;
+        }
+        let hint = match self.item {
+            InventoryObject::Jill => Some("FOOF!"),
+            InventoryObject::Firebird => Some("ZZZZZZZT!"),
+            InventoryObject::Blade => Some("YOU FOUND A SPINNING BLADE"),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            super::send_hint(hint, dispatcher);
         }
         // Player forms are no items.  Like in Java the bonus stays, so the
         // player can change again; touching it in the same form does nothing.
@@ -117,11 +124,16 @@ impl ObjectEntity for BonusEntity {
             );
             return;
         }
+        // Frog and fish stay in the level and are given only once.
+        let stays = matches!(self.item, InventoryObject::Frog | InventoryObject::Fish);
+        if stays && state.inventory.contains(&self.item) {
+            return;
+        }
         dispatcher.send(
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(self.item)),
         );
-        self.removed = true;
+        self.removed = !stays;
     }
 
     /// Bonus pickups are not damaged by weapons.

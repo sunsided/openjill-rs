@@ -89,6 +89,7 @@ impl ObjectEntity for KnifeEntity {
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::Knife)),
         );
+        super::send_hint("YOU FOUND A KNIFE!", dispatcher);
         self.removed = true;
     }
 

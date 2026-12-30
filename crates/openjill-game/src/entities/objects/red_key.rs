@@ -102,7 +102,8 @@ impl ObjectEntity for RedKeyEntity {
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::RedKey)),
         );
-        dispatcher.send(MessageType::InventoryPoint, MessagePayload::Count(POINTS));
+        super::point::award(POINTS, self.x, self.y, dispatcher);
+        super::send_hint("USE KEYS TO OPEN DOORS", dispatcher);
         self.removed = true;
     }
 

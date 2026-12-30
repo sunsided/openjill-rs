@@ -39,8 +39,6 @@ pub struct SwitchEntity {
     state: i16,
     /// `true` while the player overlaps the switch.
     player_near: bool,
-    /// `true` once [`HINT`] was shown.
-    hint_shown: bool,
     /// The JN object record this entity was built from, re-emitted by
     /// [`ObjectEntity::snapshot`] with the live state written back.
     origin: JnObject,
@@ -59,7 +57,6 @@ impl SwitchEntity {
             link_id: i32::from(item.counter()),
             state: item.state(),
             player_near: false,
-            hint_shown: false,
             origin: item.clone(),
         }
     }
@@ -77,13 +74,7 @@ impl ObjectEntity for SwitchEntity {
         if !self.player_near {
             return;
         }
-        if !self.hint_shown {
-            self.hint_shown = true;
-            dispatcher.send(
-                MessageType::StatusBarText,
-                MessagePayload::Text(HINT.to_string()),
-            );
-        }
+        super::send_hint(HINT, dispatcher);
         let wanted = if input.contains(&InputCommand::Up) {
             SWITCH_OFF
         } else if input.contains(&InputCommand::Duck) {

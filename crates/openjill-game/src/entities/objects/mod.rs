@@ -4,8 +4,7 @@
 //! reference is expected to eventually live as one submodule below.  The
 //! registry covers the player, pickups, keys, doors, triggers, checkpoints,
 //! projectiles, switches, lifts, and decoration entities required by epic 6.
-//! Three low-priority types are explicitly stubbed (types 40, 49, 67); all
-//! remaining unknown types fall through to the catch-all [`stub::StubObjectEntity`].
+//! Unknown types fall through to the catch-all [`stub::StubObjectEntity`].
 
 pub mod apple;
 pub mod bees;
@@ -38,6 +37,7 @@ pub mod red_key;
 pub mod rock_key;
 pub mod rolling_rock;
 pub mod scatter_particle;
+pub mod scenery;
 pub mod skull;
 pub mod snake;
 pub mod spark;
@@ -46,7 +46,7 @@ pub mod switch;
 pub mod toggle_wall;
 pub mod touch_trigger;
 
-use openjill_core::ObjectEntity;
+use openjill_core::{MessageDispatcher, MessagePayload, MessageType, ObjectEntity};
 use openjill_data::jn::JnObject;
 
 use crate::asset_cache::AssetCache;
@@ -81,6 +81,7 @@ pub use red_key::RedKeyEntity;
 pub use rock_key::RockKeyEntity;
 pub use rolling_rock::RollingRockEntity;
 pub use scatter_particle::ScatterParticleEntity;
+pub use scenery::SceneryEntity;
 pub use skull::SkullEntity;
 pub use snake::SnakeEntity;
 pub use spark::SparkEntity;
@@ -88,6 +89,14 @@ pub use stub::StubObjectEntity;
 pub use switch::SwitchEntity;
 pub use toggle_wall::ToggleWallEntity;
 pub use touch_trigger::TouchTriggerEntity;
+
+/// Shows `text` in the message bar unless the player has already seen it.
+fn send_hint(text: &str, dispatcher: &mut MessageDispatcher) {
+    dispatcher.send(
+        MessageType::HintText,
+        MessagePayload::Text(text.to_string()),
+    );
+}
 
 /// Builds the correct [`ObjectEntity`] implementation for a JN object record.
 ///
@@ -121,7 +130,7 @@ pub fn make_object_entity(
         24 => Box::new(LockedDoorEntity::new(item, cache)),
         25 => Box::new(CollapsingCeilingEntity::new(item, cache)),
         26 => Box::new(ToggleWallEntity::new(item, cache)),
-        27 => Box::new(PointEntity::new(item, cache)),
+        27 => Box::new(PointEntity::from_record(item)),
         28 => Box::new(BonusEntity::new(item, cache)),
         29 => Box::new(GiantAntEntity::new(item, cache)),
         30 => Box::new(FirebirdEnemyEntity::new(item, cache)),
@@ -133,22 +142,22 @@ pub fn make_object_entity(
         37 => Box::new(HitFireEntity::new(item, cache)),
         38 => Box::new(FallingSpikeEntity::new(item, cache)),
         39 => Box::new(SnakeEntity::new(item, cache)),
-        40 => Box::new(StubObjectEntity::silent(type_id, item)),
+        40 | 49 => Box::new(SceneryEntity::from_record(item)),
         42 => Box::new(StubObjectEntity::silent(type_id, item)),
         45 => Box::new(HiveEntity::new(item, cache)),
         46 => Box::new(BeesEntity::new(item, cache)),
         47 => Box::new(CrabEntity::new(item, cache)),
         48 => Box::new(GatorEntity::new(item, cache)),
-        49 => Box::new(StubObjectEntity::silent(type_id, item)),
         50 => Box::new(BladeEntity::new(item, cache)),
         51 => Box::new(SkullEntity::new(item, cache)),
         53 => Box::new(GhostEntity::new(item, cache)),
         56 => Box::new(FirebirdPlayerEntity::new(item, cache)),
-        58 => Box::new(BubblesEntity::new(item, cache)),
+        58 => Box::new(BubblesEntity::from_record(item, &cache.dma)),
         61 => Box::new(LiftEntity::new(item, cache)),
         62 => Box::new(FirebirdWeaponEntity::new(item, cache)),
         64 => Box::new(EyesEntity::new(item, cache)),
         65 => Box::new(SparkEntity::new(item, cache)),
+        // The "MAP" label: drawn by the level screen.
         67 => Box::new(StubObjectEntity::silent(type_id, item)),
         other => Box::new(StubObjectEntity::new(other, item)),
     }
@@ -315,9 +324,8 @@ mod tests {
         assert!(!entity.is_player());
     }
 
-    /// Unit under test: `make_object_entity` for the three explicitly-stubbed
-    /// low-priority types (40 `UnderWaterRockEntity`, 49 `EpicEntity`, 67
-    /// `DemoMapEntity`).
+    /// Unit under test: `make_object_entity` for types without an entity of
+    /// their own: 20 text and 67 map label, which the screen draws, and 42.
     ///
     /// Preconditions: synthetic JN object records carry each of the three
     /// type ids.
@@ -328,7 +336,7 @@ mod tests {
     #[test]
     fn make_object_entity_returns_stub_for_explicitly_stubbed_types() {
         let cache = AssetCache::synthetic();
-        for type_id in [40u8, 49, 67] {
+        for type_id in [67u8, 20, 42] {
             let item = synthetic_object_of_type(type_id);
             let entity = make_object_entity(type_id, &item, None, &cache);
             assert!(!entity.is_player(), "type {type_id} should not be player");

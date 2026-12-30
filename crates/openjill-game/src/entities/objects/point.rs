@@ -1,70 +1,76 @@
-//! Floating score popup entity (JN object type 27).
+//! Score popup (JN object type 27).
 //!
 //! Mirrors `org.jill.game.entities.obj.PointManager` from the Java reference:
-//! the entity is spawned with a counter ticking down every frame and removes
-//! itself when the counter reaches zero.  No touch behaviour - this is a
-//! visual-only popup that lifts away from the spawn point while showing the
-//! awarded score.
-//!
-//! Sprite rendering (the small-number glyphs) is deferred until the
-//! `TextManager` port lands; for now the entity exists so the level loop
-//! does not fall through to [`crate::entities::objects::stub::StubObjectEntity`]
-//! and so its lifetime is correctly bounded.
+//! the awarded points drop a little, then fly up in changing colors.
 
-use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, ObjectEntity, Rect, RenderCommand,
-    RuntimeState,
+    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload, MessageType,
+    ObjectEntity, Rect, RenderCommand, RuntimeState,
 };
 use openjill_data::jn::JnObject;
 
-use crate::asset_cache::AssetCache;
+/// JN object type of the popup.
+pub const POINT_TYPE: u8 = 27;
 
-/// Floating score popup entity.
+/// Lifetime in ticks.
+///
+/// REVERSE-ENGINEERED: `PointManager.counter` in `object_conf.json`.
+const LIFETIME: i16 = 16;
+
+/// Vertical start speed; falls by one per tick.
+///
+/// REVERSE-ENGINEERED: `PointManager.yd`.
+const Y_SPEED: i16 = 3;
+
+/// Font tileset of the digits and the size of one digit.
+///
+/// REVERSE-ENGINEERED: `TextManagerImpl.SMALL_NUMBER_TILESET`.
+const DIGITS: (u8, i32, i32) = (4, 4, 5);
+
+/// Gives the player `points` and shows them at `(x, y)`.
+pub fn award(points: i32, x: i32, y: i32, dispatcher: &mut MessageDispatcher) {
+    dispatcher.send(MessageType::InventoryPoint, MessagePayload::Count(points));
+    dispatcher.send(
+        MessageType::CreateObject,
+        MessagePayload::SpawnAt {
+            object_type: POINT_TYPE,
+            x,
+            y,
+            xd: points,
+            yd: 0,
+        },
+    );
+}
+
+/// Score popup; the points are the `state` of its record.
 pub struct PointEntity {
-    /// World X position in pixels.
-    x: i32,
-    /// World Y position in pixels.
-    y: i32,
-    /// Bounding box width in pixels.
-    w: i32,
-    /// Bounding box height in pixels.
-    h: i32,
-    /// Horizontal velocity in pixels per tick.
-    x_speed: i32,
-    /// Vertical velocity in pixels per tick (negative = upward).
-    y_speed: i32,
-    /// Remaining lifetime in ticks; once `counter` reaches zero the entity
-    /// flags itself for removal.
-    counter: i32,
-    /// The JN object record this entity was built from, re-emitted by
-    /// [`ObjectEntity::snapshot`] with the live position, speeds, and lifetime
-    /// written back.
+    /// The JN object record with the live position, speed and lifetime.
     origin: JnObject,
 }
 
 impl PointEntity {
-    /// Builds a floating score popup from a JN object record.
-    pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
+    /// Builds a popup from a JN object record.
+    pub fn from_record(item: &JnObject) -> Self {
         Self {
-            x: i32::from(item.x()),
-            y: i32::from(item.y()),
-            w,
-            h,
-            x_speed: i32::from(item.x_speed()),
-            y_speed: i32::from(item.y_speed()),
-            counter: i32::from(item.counter()).max(0),
             origin: item.clone(),
         }
+    }
+
+    /// Builds a fresh popup that shows `points`.
+    pub fn showing(points: i32, x: i32, y: i32) -> Self {
+        let (_, digit_w, digit_h) = DIGITS;
+        let width = points.to_string().len() as i32 * digit_w;
+        let mut origin =
+            JnObject::spawned(POINT_TYPE, x as u16, y as u16, width as u16, digit_h as u16);
+        origin.set_state(points as i16);
+        origin.set_counter(LIFETIME);
+        origin.set_speed(0, Y_SPEED);
+        Self { origin }
     }
 }
 
 impl ObjectEntity for PointEntity {
-    /// Advances position, decrements the lifetime counter, and decays
-    /// horizontal velocity toward zero.  Mirrors the per-tick velocity decay
-    /// used by `PointManager.msgUpdate` in the Java reference.
+    /// Moves the popup and counts down its lifetime.
     fn update(
         &mut self,
         _input: &ActiveInput,
@@ -72,138 +78,98 @@ impl ObjectEntity for PointEntity {
         _backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
-        if self.counter <= 0 {
-            return;
-        }
-        self.counter -= 1;
-        self.x += self.x_speed;
-        self.y += self.y_speed;
-        if self.x_speed > 0 {
-            self.x_speed -= 1;
-        } else if self.x_speed < 0 {
-            self.x_speed += 1;
-        }
-        self.y_speed -= 1;
+        let popup = &mut self.origin;
+        popup.set_counter(popup.counter() - 1);
+        let y = i32::from(popup.y()) + i32::from(popup.y_speed());
+        popup.set_position(popup.x(), y.max(0) as u16);
+        popup.set_speed(0, popup.y_speed() - 1);
     }
 
-    /// Sprite rendering deferred until the small-number glyph helper lands.
+    /// Not used: one popup has several digits.
     fn draw(&self) -> Option<RenderCommand> {
         None
     }
 
-    /// Floating popups do not react to player touch.
+    /// Draws one glyph per digit.
+    fn draw_multi(&self) -> Vec<RenderCommand> {
+        let (tileset, digit_w, _) = DIGITS;
+        let text = self.origin.state().max(0).to_string();
+        text.bytes()
+            .enumerate()
+            .map(|(index, digit)| RenderCommand::BlitGlyph {
+                tileset,
+                tile: u16::from(digit - b'0'),
+                x: i32::from(self.origin.x()) + index as i32 * digit_w,
+                y: i32::from(self.origin.y()),
+                color_index: (self.origin.counter() & 3) as u8 + 1,
+            })
+            .collect()
+    }
+
+    /// Popups do not react to the player.
     fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {}
 
-    /// Floating popups are not damaged by weapons.
+    /// Weapons do nothing here.
     fn on_kill(&mut self, _damage: i32, _death_kind: DeathKind) {}
 
-    /// Returns the popup's bounding box for culling.
+    /// Returns the text's rectangle.
     fn bounding_box(&self) -> Rect {
-        Rect::new(self.x, self.y, self.w, self.h)
+        let popup = &self.origin;
+        let (x, y) = (i32::from(popup.x()), i32::from(popup.y()));
+        Rect::new(
+            x,
+            y,
+            i32::from(popup.width()).max(1),
+            i32::from(popup.height()).max(1),
+        )
     }
 
-    /// Returns `true` once the popup's lifetime has expired.
+    /// Returns `true` once the lifetime is over.
     fn should_remove(&self) -> bool {
-        self.counter <= 0
+        self.origin.counter() <= 0
     }
 
-    /// Snapshots the live popup for a save game, or `None` once its lifetime
-    /// has expired (it would be reaped on the next tick).
-    ///
-    /// Writes back position, speeds, and the remaining lifetime; the authored
-    /// dimensions and other fields are preserved from the cloned origin.
+    /// Snapshots the live popup.
     fn snapshot(&self) -> Option<JnObject> {
-        if self.counter <= 0 {
-            return None;
-        }
-        let mut obj = self.origin.clone();
-        obj.set_position(self.x as u16, self.y as u16);
-        obj.set_speed(self.x_speed as i16, self.y_speed as i16);
-        obj.set_counter(self.counter as i16);
-        Some(obj)
+        (!self.should_remove()).then(|| self.origin.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::PointEntity;
-    use crate::asset_cache::AssetCache;
     use openjill_core::{
-        ActiveInput, BACKGROUND_GRID_HEIGHT, BACKGROUND_GRID_WIDTH, BackgroundEntity,
-        BackgroundGrid, MessageDispatcher, ObjectEntity, RenderCommand, RuntimeState,
+        ActiveInput, BackgroundGrid, MessageDispatcher, ObjectEntity, RenderCommand, RuntimeState,
     };
-    use openjill_data::jn::JnFile;
 
-    /// Object record byte length used by the synthetic JN buffer helpers.
-    const OBJECT_RECORD_BYTES: usize = 31;
-
-    /// Builds a one-object JN file whose record has `object_type = 27` and
-    /// the supplied `counter`, returning the inner `JnObject` clone.
-    fn synthetic_point_object(counter: i16) -> openjill_data::jn::JnObject {
-        let total = 128 * 64 * 2 + 2 + OBJECT_RECORD_BYTES + 70;
-        let mut bytes = vec![0u8; total];
-        let count_off = 128 * 64 * 2;
-        bytes[count_off..count_off + 2].copy_from_slice(&1u16.to_le_bytes());
-        let record_off = count_off + 2;
-        bytes[record_off] = 27;
-        let counter_off = record_off + 19;
-        bytes[counter_off..counter_off + 2].copy_from_slice(&counter.to_le_bytes());
-        let jn = JnFile::from_bytes(bytes).expect("synthetic JN should parse");
-        jn.objects()[0].clone()
-    }
-
-    /// Inert background entity used to build the empty `BackgroundGrid`
-    /// `update` requires; the point entity never queries cells but the trait
-    /// still requires a non-empty grid value.
-    struct EmptyBg;
-    impl BackgroundEntity for EmptyBg {
-        fn draw(&self, _: i32, _: i32) -> Option<RenderCommand> {
-            None
-        }
-        fn update(&mut self, _: i32, _: i32, _: &mut MessageDispatcher) {}
-        fn on_player_touch(&mut self, _: &mut dyn ObjectEntity, _: &mut MessageDispatcher) {}
-        fn is_passthrough(&self) -> bool {
-            true
-        }
-        fn is_climbable(&self) -> bool {
-            false
-        }
-        fn is_stair(&self) -> bool {
-            false
-        }
-    }
-
-    /// Builds an empty `BackgroundGrid` of the canonical 128x64 dimensions.
-    fn empty_grid() -> BackgroundGrid {
-        let mut rows: Vec<Vec<Box<dyn BackgroundEntity>>> =
-            Vec::with_capacity(BACKGROUND_GRID_HEIGHT);
-        for _ in 0..BACKGROUND_GRID_HEIGHT {
-            let mut row: Vec<Box<dyn BackgroundEntity>> = Vec::with_capacity(BACKGROUND_GRID_WIDTH);
-            for _ in 0..BACKGROUND_GRID_WIDTH {
-                row.push(Box::new(EmptyBg));
-            }
-            rows.push(row);
-        }
-        BackgroundGrid::new(rows)
-    }
-
-    /// Unit under test: a [`PointEntity`] with a finite counter removes
-    /// itself after the counter ticks down to zero.
+    /// Unit under test: a popup for 12 points over its lifetime.
+    ///
+    /// Invariants asserted: it shows the digits 1 and 2 next to each other,
+    /// drops first, ends above its start and is gone after 16 ticks.
     #[test]
-    fn update_drops_counter_to_zero_and_flags_for_removal() {
-        let cache = AssetCache::synthetic();
-        let mut point = PointEntity::new(&synthetic_point_object(2), &cache);
-        let input = ActiveInput::new();
-        let state = RuntimeState::new();
-        let grid = empty_grid();
-        let mut dispatcher = MessageDispatcher::new();
-
-        point.update(&input, &state, &grid, &mut dispatcher);
-        assert!(!point.should_remove());
-        point.update(&input, &state, &grid, &mut dispatcher);
-        assert!(
-            point.should_remove(),
-            "point should expire after counter ticks to zero"
-        );
+    fn popup_shows_its_points_and_flies_up() {
+        let mut popup = PointEntity::showing(12, 100, 200);
+        let glyphs: Vec<_> = popup
+            .draw_multi()
+            .into_iter()
+            .map(|command| match command {
+                RenderCommand::BlitGlyph { tile, x, .. } => (tile, x),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(glyphs, [(1, 100), (2, 104)]);
+        let grid = BackgroundGrid::new(Vec::new());
+        let mut heights = Vec::new();
+        while !popup.should_remove() {
+            popup.update(
+                &ActiveInput::new(),
+                &RuntimeState::new(),
+                &grid,
+                &mut MessageDispatcher::new(),
+            );
+            heights.push(popup.bounding_box().y);
+        }
+        assert_eq!(heights.len(), 16);
+        assert!(heights[0] > 200 && heights[15] < 200);
     }
 }

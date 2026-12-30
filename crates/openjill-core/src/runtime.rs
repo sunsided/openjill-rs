@@ -106,6 +106,9 @@ pub struct RuntimeState {
     /// screen every tick: the player can throw one per carried blade.  Not part
     /// of saved game state.
     pub blades_in_flight: usize,
+    /// Hints ([`crate::MessageType::HintText`]) already shown since the program
+    /// started.  Like in Java they are not part of saved game state.
+    pub seen_hints: Vec<String>,
     /// Printable characters typed this tick, for text entry (save / high-score
     /// names).
     ///
@@ -139,6 +142,7 @@ impl RuntimeState {
             turtle_enabled: false,
             invincible: false,
             blades_in_flight: 0,
+            seen_hints: Vec::new(),
             text_input: Vec::new(),
         }
     }

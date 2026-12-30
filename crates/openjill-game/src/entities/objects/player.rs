@@ -1017,6 +1017,7 @@ impl PlayerEntity {
     fn tick_idle(&mut self, dispatcher: &mut MessageDispatcher) {
         if self.state_count >= LANDING_START + TILE_LANDING.len() as i32 {
             self.state_count = 1;
+            super::send_hint("Hey,  your shoes are untied.", dispatcher);
         } else if self.x_speed == 0 && self.y_speed == 0 {
             if self.state_count == IDLE_TICKS[2] {
                 self.idle_message = self.rng.range(0, IDLE_MESSAGES.len() as i32) as usize;

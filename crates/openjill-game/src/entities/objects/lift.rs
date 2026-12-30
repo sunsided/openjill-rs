@@ -36,8 +36,6 @@ pub struct LiftEntity {
     shaft_code: Option<u16>,
     /// Bounding box of the player while it overlaps the lift.
     rider: Option<Rect>,
-    /// `true` once [`HINT`] was shown.
-    hint_shown: bool,
     /// The JN object record this entity was built from, re-emitted by
     /// [`ObjectEntity::snapshot`] with the live position written back.
     origin: JnObject,
@@ -58,7 +56,6 @@ impl LiftEntity {
                 .get_by_name(SHAFT_TILE_NAME)
                 .map(|entry| entry.map_code()),
             rider: None,
-            hint_shown: false,
             origin: item.clone(),
         }
     }
@@ -164,13 +161,7 @@ impl ObjectEntity for LiftEntity {
             }
             return;
         };
-        if !self.hint_shown {
-            self.hint_shown = true;
-            dispatcher.send(
-                MessageType::StatusBarText,
-                MessagePayload::Text(HINT.to_string()),
-            );
-        }
+        super::send_hint(HINT, dispatcher);
         // `rider` is where the player was before this tick, so a walking player
         // could be carried into a wall.
         if input.contains(&InputCommand::MoveLeft) || input.contains(&InputCommand::MoveRight) {
