@@ -32,6 +32,7 @@ use openjill_data::jn::{JnFile, JnObject, JnReadError};
 
 use crate::asset_cache::AssetCache;
 use crate::entities::objects::blade::BLADE_TYPE;
+use crate::entities::objects::enemy_shared::slide_x;
 use crate::entities::objects::firebird_player::{FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE};
 use crate::entities::objects::firebird_weapon::FIREBIRD_WEAPON_TYPE;
 use crate::entities::objects::flame::{FLAME_H, FLAME_TYPE, FLAME_W};
@@ -468,6 +469,17 @@ impl MessageHandler for SoundHandler {
             queue.push(*event);
         }
     }
+}
+
+/// Returns `true` when the player's `bbox` touches a background cell.
+///
+/// Like Java, a column or row counts only when the player reaches its end:
+/// grazing a hazard with the right or bottom edge does no harm.
+fn touches_cell(bbox: &Rect, cell_x: i32, cell_y: i32) -> bool {
+    let cells = |start: i32, size: i32| {
+        start.div_euclid(BLOCK_SIZE_I)..(start + size).div_euclid(BLOCK_SIZE_I)
+    };
+    cells(bbox.x, bbox.w).contains(&cell_x) && cells(bbox.y, bbox.h).contains(&cell_y)
 }
 
 /// Width and height of Jill in pixels, as authored in every level.
@@ -1111,6 +1123,9 @@ impl LevelScreen {
         }
         for obj in self.objects.iter_mut().filter(|o| o.is_player()) {
             for &(dx, dy) in &moves {
+                // A spark's shove stops at walls.  Lifts check their way first.
+                let Rect { mut x, y, w, h } = obj.bounding_box();
+                let dx = slide_x(&self.backgrounds, &mut x, y, w, h, dx);
                 obj.apply_platform_move(dx, dy);
             }
         }
@@ -1319,7 +1334,9 @@ impl LevelScreen {
     /// cell's `on_player_touch` runs first; cells that report
     /// `needs_update` then advance via `update`; every visible cell finally
     /// contributes its `draw` output.
-    fn tick_backgrounds(&mut self, player_bbox: Option<Rect>) -> Vec<RenderCommand> {
+    ///
+    /// `run` is `false` while the world is frozen; then cells are only drawn.
+    fn tick_backgrounds(&mut self, player_bbox: Option<Rect>, run: bool) -> Vec<RenderCommand> {
         let viewport_x = self.viewport_x;
         let viewport_y = self.viewport_y;
         // `viewport_x` / `viewport_y` follow the OpenJill offset sign
@@ -1357,21 +1374,21 @@ impl LevelScreen {
                 }
                 let cell_pixel_x = cell_x * BLOCK_SIZE_I;
                 let cell_pixel_y = cell_y * BLOCK_SIZE_I;
-                let cell_rect = Rect::new(cell_pixel_x, cell_pixel_y, BLOCK_SIZE_I, BLOCK_SIZE_I);
 
                 let Some(cell) = backgrounds.get_mut(cell_x as usize, cell_y as usize) else {
                     continue;
                 };
 
-                if let Some(bbox) = player_bbox
-                    && bbox.intersects(&cell_rect)
+                if run
+                    && let Some(bbox) = player_bbox
+                    && touches_cell(&bbox, cell_x, cell_y)
                     && let Some(idx) = player_idx
                 {
                     let player = objects[idx].as_mut();
                     cell.on_player_touch(player, entity_dispatcher);
                 }
 
-                if cell.needs_update() {
+                if run && cell.needs_update() {
                     cell.update(cell_x, cell_y, entity_dispatcher);
                 }
 
@@ -1952,7 +1969,9 @@ impl ScreenHandler for LevelScreen {
         // the freeze for the *whole* tick that handled a menu confirm/cancel, so
         // the throw/jump press that closes the menu does not also drive the
         // player or advance the world a frame before the save snapshot is taken.
-        if self.pending.is_none() && self.control_menu.is_none() && !menu_was_open && run_world {
+        let run_world =
+            run_world && self.pending.is_none() && self.control_menu.is_none() && !menu_was_open;
+        if run_world {
             // The contact immunity after a hit runs in world time, so a pause
             // does not use it up.
             state.invincibility_ticks = (state.invincibility_ticks - 1).max(0);
@@ -1979,7 +1998,7 @@ impl ScreenHandler for LevelScreen {
         let mut commands = self.render_base_frame();
 
         let player_bbox = self.player_bounding_box();
-        let bg_commands = self.tick_backgrounds(player_bbox);
+        let bg_commands = self.tick_backgrounds(player_bbox, run_world);
         let obj_commands = self.draw_objects();
 
         commands.extend(bg_commands);
@@ -3913,7 +3932,7 @@ mod tests {
         screen.viewport_x = viewport_x;
         screen.viewport_y = 0;
 
-        let bg_commands = screen.tick_backgrounds(None);
+        let bg_commands = screen.tick_backgrounds(None, true);
         let blit = bg_commands
             .iter()
             .find_map(|cmd| match cmd {
@@ -4588,5 +4607,23 @@ mod tests {
             screen.tick(&ActiveInput::new(), &mut state);
             assert_eq!(state.health, 5);
         }
+    }
+
+    /// Unit under test: `touches_cell`.
+    ///
+    /// Invariant asserted: a 16x32 player 1 px into the next column or row does
+    /// not touch it, but still touches the column it is about to leave.
+    #[test]
+    fn grazing_a_cell_on_the_far_side_is_harmless() {
+        let touched = |x, y| {
+            let bbox = Rect::new(x, y, 16, 32);
+            (0..4)
+                .flat_map(|cx| (0..4).map(move |cy| (cx, cy)))
+                .filter(|&(cx, cy)| super::touches_cell(&bbox, cx, cy))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(touched(16, 16), [(1, 1), (1, 2)]);
+        assert_eq!(touched(17, 17), [(1, 1), (1, 2)]);
+        assert_eq!(touched(31, 16), [(1, 1), (1, 2)]);
     }
 }

@@ -215,19 +215,41 @@ mod tests {
 
     /// Unit under test: [`KillWaterBackground::on_player_touch`].
     ///
-    /// Invariants asserted: classifies the player's death as
-    /// [`DeathKind::Water`] and does not dispatch `DieRestartLevel` itself.
+    /// Invariants asserted: only the water surface drowns Jill, with
+    /// [`DeathKind::Water`] and without a `DieRestartLevel` of its own; the
+    /// firebird also drowns at the bottom.
     #[test]
-    fn kill_water_on_player_touch_arms_water_kill() {
-        let cache = AssetCache::synthetic();
-        let mut cell = KillWaterBackground::for_map_code(0, &cache.dma);
-        let mut player = make_player_at(0, 0);
-        let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
+    fn water_drowns_at_the_surface() {
+        use crate::entities::objects::FirebirdPlayerEntity;
+        use openjill_core::ObjectEntity;
+        use openjill_data::{dma::DmaFile, jn::JnObject};
 
-        cell.on_player_touch(&mut player, &mut dispatcher);
+        for (name, jill, bird) in [
+            ("WATERTL2", true, true),
+            ("WATERLD3", false, true),
+            ("WATERML", false, false),
+        ] {
+            // Map code 1, tile 0, tileset 28, flags PLAYERTHRU.
+            let mut dma = vec![1, 0, 0, 28, 1, 0, name.len() as u8];
+            dma.extend(name.bytes());
+            let dma = DmaFile::from_bytes(dma).expect("DMA parses");
+            let mut cell = KillWaterBackground::for_map_code(1, &dma);
+            let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
 
-        assert!(buffer.lock().unwrap().is_empty());
-        assert_eq!(player.death_kind(), Some(DeathKind::Water));
+            let mut player = make_player_at(0, 0);
+            cell.on_player_touch(&mut player, &mut dispatcher);
+            assert_eq!(
+                player.death_kind(),
+                jill.then_some(DeathKind::Water),
+                "{name}"
+            );
+
+            let item = JnObject::spawned(56, 0, 0, 16, 16);
+            let mut player = FirebirdPlayerEntity::from_record(&item);
+            cell.on_player_touch(&mut player, &mut dispatcher);
+            assert_eq!(player.is_dead(), bird, "{name}");
+            assert!(buffer.lock().unwrap().is_empty());
+        }
     }
 
     /// Unit under test: [`SpikeBackground::on_player_touch`].
