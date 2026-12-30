@@ -36,6 +36,7 @@ const BULLET_SPEED_PX: i32 = 8;
 const KNIFE_SPAWN_Y_OFFSET: i32 = 2;
 use openjill_data::jn::JnObject;
 
+use super::enemy_shared::stops_fall;
 use crate::asset_cache::AssetCache;
 
 // ---------------------------------------------------------------------------
@@ -1129,7 +1130,7 @@ fn has_floor_below(grid: &BackgroundGrid, x: i32, y: i32, w: i32, h: i32) -> boo
     let cell_x_right = (cell_x_right as usize).min(grid.width.saturating_sub(1));
     for cx in cell_x_left..=cell_x_right {
         if let Some(cell) = grid.get(cx, cell_y)
-            && cell.blocks_vertical(1)
+            && stops_fall(cell, probe_y)
         {
             return true;
         }
@@ -1269,7 +1270,7 @@ fn try_move_vertical(grid: &BackgroundGrid, x: i32, y: &mut i32, w: i32, h: i32,
                 cx < grid.width
                     && grid
                         .get(cx, row_u)
-                        .map(|cell| cell.blocks_vertical(dy))
+                        .map(|cell| stops_fall(cell, feet.max(row * BLOCK_SIZE_I)))
                         .unwrap_or(false)
             });
             if blocked {

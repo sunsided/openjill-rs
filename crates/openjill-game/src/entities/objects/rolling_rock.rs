@@ -1,28 +1,13 @@
 //! Rolling rock hazard entity (JN object type 35).
 //!
 //! Mirrors `org.jill.game.entities.obj.RollingRockManager` from the Java
-//! reference: the rock moves horizontally along a floor, reversing direction
-//! at walls or gaps, animates through four frames as it rolls, and kills the
-//! player on contact.
-//!
-//! Per-tick logic follows the Java reference's `msgUpdate`:
-//!
-//! 1. Try to advance horizontally by `X_SPEED_FALL` in the current
-//!    direction.  When the next column is blocked or the floor under the next
-//!    position is missing, reverse direction so the rock keeps rolling on the
-//!    visible platform.
-//! 2. Advance the animation counter through frames `1..=COUNTER_MOVE_MAX`;
-//!    `counter = COUNTER_FALL = 0` is reserved for the airborne sprite.
-//! 3. The current port keeps the rock pinned to a one-cell floor: it does not
-//!    yet simulate the full Java fall arc (`ySpeed += ySpeedFall` ramp); when
-//!    that lands enemies in #62 share the same fall arithmetic.
+//! reference: the rock rolls until it hits a wall, pauses for a tick, and
+//! rolls back.  It rolls off ledges, falls with growing speed, and always
+//! continues to the right after landing.
 //!
 //! Tile / tileset identity comes from `object_conf.json`: `tileSet = 14`,
 //! `tile = 24`, `numberTileSet = 4`, `counterFall = 0`, `counterMoveMax = 3`,
 //! `counterMoveValue = 1`, `xSpeedFall = 4`.
-//!
-//! FIXME(epic-6): confirm tileset 14 tiles 24..=27 against the original
-//! `JILL1.SHA` once the SHA dumper grows a visual / PNG output.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -32,7 +17,7 @@ use openjill_core::{
 use openjill_data::jn::JnObject;
 
 use crate::asset_cache::AssetCache;
-use crate::entities::objects::enemy_shared::{blocked_ahead, floor_under_next};
+use crate::entities::objects::enemy_shared::{slide_x, slide_y};
 
 /// SHA tileset that owns the rolling-rock frames.
 ///
@@ -73,6 +58,18 @@ const COUNTER_MOVE_MAX: i32 = 3;
 /// `object_conf.json`.
 const COUNTER_MOVE_VALUE: i32 = 1;
 
+/// Fall acceleration, also the first step of a fall.
+///
+/// REVERSE-ENGINEERED: `RollingRockManager.ySpeedFall = 2` in
+/// `object_conf.json`.
+const Y_SPEED_FALL: i32 = 2;
+
+/// Fastest fall in pixels per tick.
+///
+/// REVERSE-ENGINEERED: `RollingRockManager.ySpeedMax = 12` in
+/// `object_conf.json`.
+const Y_SPEED_MAX: i32 = 12;
+
 /// Per-tick horizontal motion in pixels.
 ///
 /// REVERSE-ENGINEERED: `RollingRockManager.xSpeedFall = 4` in
@@ -89,13 +86,13 @@ pub struct RollingRockEntity {
     w: i32,
     /// Bounding box height in pixels.
     h: i32,
-    /// Current horizontal velocity in pixels per tick; positive = right,
-    /// negative = left.  Initialised to [`X_SPEED_FALL`] so the rock starts
-    /// rolling immediately, matching the Java reference's
-    /// `setxSpeed(xSpeedFall)` path on the first floor-supported tick.
+    /// Horizontal speed in pixels per tick; `0` while the rock picks a
+    /// direction.
     x_speed: i32,
-    /// Animation counter; `0` is the airborne sprite, `1..=COUNTER_MOVE_MAX`
-    /// the four rolling frames.
+    /// Fall speed in pixels per tick; `0` on the ground.
+    y_speed: i32,
+    /// Animation frame: [`COUNTER_FALL`] until the first landing and in the
+    /// air, else `1..=COUNTER_MOVE_MAX`.
     counter: i32,
     /// Pending player-kill classification armed in [`Self::on_touch`] and
     /// drained by the level loop via [`ObjectEntity::take_player_kill`].
@@ -116,16 +113,14 @@ impl RollingRockEntity {
         );
         let w = i32::from(item.width()).max(BLOCK_SIZE_I);
         let h = i32::from(item.height()).max(BLOCK_SIZE_I);
-        // Seed the roll direction from the JN record; authored rocks carry
-        // x_speed = 0 and default to rolling right, so fresh entry is unchanged.
-        let xd = i32::from(item.x_speed());
         Self {
             x: i32::from(item.x()),
             y: i32::from(item.y()),
             w,
             h,
-            x_speed: if xd != 0 { xd } else { X_SPEED_FALL },
-            counter: COUNTER_MOVE_VALUE,
+            x_speed: i32::from(item.x_speed()),
+            y_speed: i32::from(item.y_speed()),
+            counter: i32::from(item.counter()),
             pending_kill: None,
             origin: item.clone(),
         }
@@ -133,11 +128,7 @@ impl RollingRockEntity {
 }
 
 impl ObjectEntity for RollingRockEntity {
-    /// Advances the rock by one tick.  When the path ahead is open and the
-    /// floor under the next position holds, the rock advances by
-    /// `X_SPEED_FALL` and steps the animation counter through
-    /// `1..=COUNTER_MOVE_MAX`; otherwise it reverses horizontal direction so
-    /// the next tick rolls the rock the other way.
+    /// Rolls, then falls, like Java `msgUpdate`.
     fn update(
         &mut self,
         _input: &ActiveInput,
@@ -145,18 +136,32 @@ impl ObjectEntity for RollingRockEntity {
         backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
-        let blocked = blocked_ahead(backgrounds, self.x, self.y, self.w, self.h, self.x_speed);
-        let supported = floor_under_next(backgrounds, self.x, self.y, self.w, self.h, self.x_speed);
-        if !blocked && supported {
-            self.x += self.x_speed;
-            if self.counter != COUNTER_FALL {
-                self.counter += 1;
-                if self.counter > COUNTER_MOVE_MAX {
-                    self.counter = COUNTER_MOVE_VALUE;
-                }
+        let (w, h, y) = (self.w, self.h, self.y);
+        let mut roll = |dx| slide_x(backgrounds, &mut self.x, y, w, h, dx) != 0;
+        if self.x_speed == 0 {
+            // At rest or stopped by a wall: go right if there is room.
+            self.x_speed = if roll(X_SPEED_FALL) {
+                X_SPEED_FALL
+            } else {
+                -X_SPEED_FALL
+            };
+        } else if !roll(self.x_speed) {
+            self.x_speed = 0;
+        } else if self.counter != COUNTER_FALL {
+            self.counter += 1;
+            if self.counter > COUNTER_MOVE_MAX {
+                self.counter = COUNTER_MOVE_VALUE;
             }
-        } else {
-            self.x_speed = -self.x_speed;
+        }
+
+        let dy = self.y_speed.max(Y_SPEED_FALL);
+        if slide_y(backgrounds, self.x, &mut self.y, w, h, dy) != 0 {
+            self.counter = COUNTER_FALL;
+            self.y_speed = (self.y_speed + Y_SPEED_FALL).min(Y_SPEED_MAX);
+        } else if self.y_speed > 0 {
+            self.y_speed = 0;
+            self.counter = COUNTER_MOVE_VALUE;
+            self.x_speed = X_SPEED_FALL;
         }
     }
 
@@ -173,12 +178,12 @@ impl ObjectEntity for RollingRockEntity {
         })
     }
 
-    /// Arms a [`DeathKind::OtherBackground`] kill that the level loop drains
+    /// Arms a [`DeathKind::Enemy`] kill that the level loop drains
     /// via [`Self::take_player_kill`] and applies to the player.  No direct
     /// `DieRestartLevel` dispatch: the player's `Die` sub-state fires it once
     /// the die animation finishes.
     fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {
-        self.pending_kill = Some(DeathKind::OtherBackground);
+        self.pending_kill = Some(DeathKind::Enemy);
     }
 
     /// Rolling rocks are indestructible; weapons leave them untouched.
@@ -197,19 +202,12 @@ impl ObjectEntity for RollingRockEntity {
 
     /// Snapshots the live rolling rock for a save game (always persisted).
     ///
-    /// Persists position and roll direction; the animation counter re-derives
-    /// on restore.
+    /// Persists position, speeds and animation frame.
     fn snapshot(&self) -> Option<JnObject> {
         let mut obj = self.origin.clone();
         obj.set_position(self.x as u16, self.y as u16);
-        // `new()` collapses an authored x_speed of 0 to the rightward default,
-        // so a live speed equal to that default emits the authored value.
-        let xs = if self.x_speed == X_SPEED_FALL && obj.x_speed() == 0 {
-            0
-        } else {
-            self.x_speed as i16
-        };
-        obj.set_speed(xs, obj.y_speed());
+        obj.set_speed(self.x_speed as i16, self.y_speed as i16);
+        obj.set_counter(self.counter as i16);
         Some(obj)
     }
 }
@@ -268,8 +266,8 @@ mod tests {
         BackgroundGrid::new(rows)
     }
 
-    /// Replaces cell `(x, y)` with a wall (or removes the floor) for the
-    /// reverse-direction test.
+    /// Replaces cell `(x, y)` with a wall for the
+    /// wall test.
     fn set_solid(grid: &mut BackgroundGrid, x: usize, y: usize, solid: bool) {
         grid.cells[y][x] = Box::new(SolidIf { solid });
     }
@@ -287,70 +285,55 @@ mod tests {
         jn.objects()[0].clone()
     }
 
-    /// Unit under test: [`RollingRockEntity::update`] reverses direction when
-    /// the next column is a wall.
-    ///
-    /// Preconditions: a rock at world `(32, 32)` sits on a solid floor row at
-    /// `y = 48`; the column at `x = 48` (one cell to the right of the rock)
-    /// is solid from `y = 32` upward, simulating a wall.
-    ///
-    /// Invariants asserted: after one tick the rock has not moved (blocked
-    /// from advancing) but its `x_speed` has flipped sign, so the following
-    /// tick rolls it left.
-    #[test]
-    fn rolling_rock_reverses_at_wall() {
-        let cache = AssetCache::synthetic();
-        let mut rock = RollingRockEntity::new(&synthetic_rock_at(32, 32), &cache);
-        let mut backgrounds = grid_with_floor_row(8, 6, 3);
-        // Place a wall one column to the right of the rock.
-        set_solid(&mut backgrounds, 3, 2, true);
-        let input = ActiveInput::default();
-        let state = RuntimeState::new();
-        let mut dispatcher = MessageDispatcher::new();
-
-        rock.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert_eq!(rock.bounding_box().x, 32, "rock stays put on blocked tick");
-
-        // Removing the wall lets the rock move left now that its direction
-        // has flipped.
-        set_solid(&mut backgrounds, 3, 2, false);
-        rock.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert_eq!(
-            rock.bounding_box().x,
-            32 - X_SPEED_FALL,
-            "after reverse, rock rolls left by X_SPEED_FALL"
+    /// Ticks `rock` once and returns its position.
+    fn tick(rock: &mut RollingRockEntity, grid: &BackgroundGrid) -> (i32, i32) {
+        rock.update(
+            &ActiveInput::default(),
+            &RuntimeState::new(),
+            grid,
+            &mut MessageDispatcher::new(),
         );
+        (rock.bounding_box().x, rock.bounding_box().y)
     }
 
-    /// Unit under test: [`RollingRockEntity::update`] reverses direction when
-    /// the floor under the next position is missing (gap).
+    /// Unit under test: [`RollingRockEntity::update`] at a wall.
     ///
-    /// Preconditions: a rock at `(32, 32)` sits on a solid floor row at
-    /// `y = 48` *except* the cell immediately right of the rock has no
-    /// floor.  The rock cannot step into the gap.
+    /// Preconditions: a rock at rest stands on a floor with a wall to its right.
     ///
-    /// Invariants asserted: after one tick the rock has flipped direction; the
-    /// next tick advances it left across the existing floor.
+    /// Invariants asserted: it cannot go right, so it rolls left from the next
+    /// tick on.
     #[test]
-    fn rolling_rock_reverses_at_gap() {
-        let cache = AssetCache::synthetic();
-        let mut rock = RollingRockEntity::new(&synthetic_rock_at(32, 32), &cache);
-        let mut backgrounds = grid_with_floor_row(8, 6, 3);
-        // Drop the floor under the next column to create a gap.
-        set_solid(&mut backgrounds, 3, 3, false);
-        let input = ActiveInput::default();
-        let state = RuntimeState::new();
-        let mut dispatcher = MessageDispatcher::new();
+    fn rock_turns_at_a_wall() {
+        let mut rock = RollingRockEntity::new(&synthetic_rock_at(32, 32), &AssetCache::synthetic());
+        let mut grid = grid_with_floor_row(8, 6, 3);
+        set_solid(&mut grid, 3, 2, true);
+        assert_eq!(tick(&mut rock, &grid), (32, 32));
+        assert_eq!(tick(&mut rock, &grid), (32 - X_SPEED_FALL, 32));
+    }
 
-        rock.update(&input, &state, &backgrounds, &mut dispatcher);
-        // Restore the floor so the post-reverse tick has somewhere to land.
-        set_solid(&mut backgrounds, 3, 3, true);
-        rock.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert_eq!(
-            rock.bounding_box().x,
-            32 - X_SPEED_FALL,
-            "after gap reverse, rock rolls left by X_SPEED_FALL"
-        );
+    /// Unit under test: [`RollingRockEntity::update`] in the air.
+    ///
+    /// Preconditions: a rock rolls left in the air, 64 pixels above a floor.
+    ///
+    /// Invariants asserted: it falls faster every tick, lands flush on the
+    /// floor, and rolls right from there.
+    #[test]
+    fn rock_falls_and_rolls_right_after_landing() {
+        let mut item = synthetic_rock_at(160, 0);
+        item.set_speed(-X_SPEED_FALL as i16, 0);
+        let mut rock = RollingRockEntity::new(&item, &AssetCache::synthetic());
+        let grid = grid_with_floor_row(32, 6, 5);
+        let mut y = [0; 4];
+        for y in &mut y {
+            *y = tick(&mut rock, &grid).1;
+        }
+        assert_eq!(y, [2, 4, 8, 14]);
+        for _ in 0..10 {
+            tick(&mut rock, &grid);
+        }
+        let (x, y) = tick(&mut rock, &grid);
+        assert_eq!(y, 64);
+        assert_eq!(tick(&mut rock, &grid), (x + X_SPEED_FALL, 64));
     }
 
     /// Unit under test: [`RollingRockEntity::draw`] selects a tile in the

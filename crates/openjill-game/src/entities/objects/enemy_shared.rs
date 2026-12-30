@@ -200,6 +200,16 @@ pub(crate) fn slide_x(
     moved
 }
 
+/// `true` when `cell` stops feet that move down from pixel row `feet_y - 1`
+/// into row `feet_y`.
+///
+/// Solid cells always do.  One-way cells (stairs, branches, `FROOF`) do only
+/// at their top edge: Java `moveObjectDown` ignores a stair once the feet are
+/// below its top, so nobody is pulled up onto a platform from below.
+pub(crate) fn stops_fall(cell: &dyn BackgroundEntity, feet_y: i32) -> bool {
+    !cell.is_passthrough() || (feet_y.rem_euclid(BLOCK_SIZE_I) == 0 && cell.blocks_vertical(1))
+}
+
 /// Slides the bounding box vertically toward `dy`, one pixel at a time,
 /// stopping flush against a cell that blocks vertical motion in that direction
 /// or the map edge.
@@ -214,6 +224,41 @@ pub(crate) fn slide_y(
     w: i32,
     h: i32,
     dy: i32,
+) -> i32 {
+    slide_y_until(backgrounds, x, y, w, h, dy, |cell, row| {
+        if dy > 0 {
+            stops_fall(cell, row)
+        } else {
+            cell.blocks_vertical(-1)
+        }
+    })
+}
+
+/// Like [`slide_y`], for flying objects that only solid cells stop
+/// (Java `moveObjectDownWithIgnoreStair`).
+pub(crate) fn fly_y(
+    backgrounds: &BackgroundGrid,
+    x: i32,
+    y: &mut i32,
+    w: i32,
+    h: i32,
+    dy: i32,
+) -> i32 {
+    slide_y_until(backgrounds, x, y, w, h, dy, |cell, _| {
+        !cell.is_passthrough()
+    })
+}
+
+/// Shared loop of [`slide_y`] and [`fly_y`]; `blocks` gets every cell the
+/// leading edge enters, with the pixel row of that edge.
+fn slide_y_until(
+    backgrounds: &BackgroundGrid,
+    x: i32,
+    y: &mut i32,
+    w: i32,
+    h: i32,
+    dy: i32,
+    blocks: impl Fn(&dyn BackgroundEntity, i32) -> bool,
 ) -> i32 {
     let step = dy.signum();
     let max_y = (backgrounds.height as i32) * BLOCK_SIZE_I - h;
@@ -236,7 +281,7 @@ pub(crate) fn slide_y(
         let blocked = (cx_left..=cx_right).any(|cx| {
             backgrounds
                 .get(cx, cell_y as usize)
-                .map(|c| c.blocks_vertical(step))
+                .map(|c| blocks(c, probe_row))
                 .unwrap_or(false)
         });
         if blocked {
@@ -246,4 +291,36 @@ pub(crate) fn slide_y(
         moved += step;
     }
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fly_y, slide_y};
+    use crate::entities::backgrounds::standard::StdBackgroundEntity;
+    use openjill_core::{BackgroundEntity, BackgroundGrid};
+    use openjill_data::dma::DmaFile;
+
+    /// Unit under test: [`slide_y`] and [`fly_y`] at a one-way platform.
+    ///
+    /// Preconditions: a 16x16 box in a column whose third cell (row 2, top edge
+    /// at pixel 32) is a passthrough stair.
+    ///
+    /// Invariants asserted: a box above the platform lands on it, a box whose
+    /// feet are already below its top edge falls on, and a flying box ignores
+    /// it.
+    #[test]
+    fn stairs_stop_only_feet_above_them() {
+        // Map code 1, tile 0 of tileset 7, flags PLAYERTHRU | STAIR, name "T".
+        let dma = DmaFile::from_bytes(vec![1, 0, 0, 7, 3, 0, 1, b'T']).expect("DMA parses");
+        let cell = |row| -> Box<dyn BackgroundEntity> {
+            Box::new(StdBackgroundEntity::for_map_code(u16::from(row == 2), &dma))
+        };
+        let grid = BackgroundGrid::new((0..8).map(|row| vec![cell(row)]).collect());
+        let fall = |mut y: i32| slide_y(&grid, 0, &mut y, 16, 16, 12);
+        assert_eq!(fall(10), 6);
+        assert_eq!(fall(16), 0);
+        assert_eq!(fall(17), 12);
+        let mut y = 10;
+        assert_eq!(fly_y(&grid, 0, &mut y, 16, 16, 12), 12);
+    }
 }

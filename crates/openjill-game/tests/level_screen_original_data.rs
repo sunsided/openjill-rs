@@ -282,6 +282,10 @@ const TOGGLE_WALL: u8 = 26;
 const SWITCH: u8 = 32;
 /// JN object type of a lift.
 const LIFT: u8 = 61;
+/// JN object type of a collapsing ceiling.
+const CEILING: u8 = 25;
+/// JN object type of a falling spike.
+const FALLING_SPIKE: u8 = 38;
 
 /// A running level plus the state it ticks with.
 struct Playtest {
@@ -567,4 +571,72 @@ fn every_object_sprite_exists_in_the_tileset() {
             );
         }
     }
+}
+
+/// Unit under test: spikes and collapsing ceilings inside `LevelScreen::tick`.
+///
+/// Preconditions: the player stands in the touch trigger linked to the object.
+/// Objects far off screen are paused, so for those the player then visits the
+/// object, starting from a snapshot.
+///
+/// Invariants asserted: the object starts to move and is gone in the end; a
+/// ceiling fills its own cell with the tile above it.  Every spike and ceiling
+/// of the episode has a trigger or switch.
+#[test]
+fn every_spike_and_ceiling_answers_its_trigger() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut tested = [0, 0];
+    for (file, jn) in &levels {
+        for target in jn
+            .objects()
+            .iter()
+            .filter(|o| [CEILING, FALLING_SPIKE].contains(&o.object_type()))
+        {
+            let case = format!(
+                "{file} type {} at {},{}",
+                target.object_type(),
+                target.x(),
+                target.y()
+            );
+            let source = jn
+                .objects()
+                .iter()
+                .find(|o| {
+                    [TOUCH_TRIGGER, SWITCH].contains(&o.object_type())
+                        && o.counter() == target.counter()
+                })
+                .unwrap_or_else(|| panic!("{case}: no trigger"));
+            let mut play = Playtest::at(jn, &cache, source);
+            let keys: &[InputCommand] = match (source.object_type(), source.state()) {
+                (SWITCH, 0) => &[InputCommand::Duck],
+                (SWITCH, _) => &[InputCommand::Up],
+                _ => &[],
+            };
+            let mut end = play.tick(keys, 120);
+            let moved = |jn: &JnFile| {
+                !jn.objects().iter().any(|o| {
+                    (o.object_type(), o.x(), o.y())
+                        == (target.object_type(), target.x(), target.y())
+                })
+            };
+            if !moved(&end) {
+                // Too far from its trigger to be active: visit it.
+                end = Playtest::at(&end, &cache, target).tick(&[], 120);
+            }
+            assert!(moved(&end), "{case}: did not move");
+            let is_ceiling = target.object_type() == CEILING;
+            if is_ceiling {
+                let (x, y) = (usize::from(target.x() / 16), usize::from(target.y() / 16));
+                assert_eq!(
+                    code_at(&end, target),
+                    jn.background().map_code(x, y - 1).expect("cell above"),
+                    "{case}: shaft not filled"
+                );
+            }
+            tested[usize::from(is_ceiling)] += 1;
+        }
+    }
+    assert!(tested.iter().all(|&count| count > 0), "tested {tested:?}");
 }

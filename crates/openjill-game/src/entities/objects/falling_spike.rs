@@ -4,19 +4,17 @@
 //! reference: a spike pinned to the ceiling that falls when triggered, kills
 //! the player on contact, and removes itself once it lands on a solid cell.
 //!
-//! The Java reference arms the fall through a `TRIGGER` message dispatched by
-//! a linked `SwitchEntity`; the Rust port follows issue #91 and arms the fall
-//! the first tick the player's bounding box enters the column directly below
-//! the spike ("walks-under" detection).  Switch-driven trigger replaces the
-//! walks-under heuristic once `SwitchEntity` lands (issue #63).
+//! A matching `Trigger` message (from a touch trigger or switch) starts the
+//! fall.  A falling spike costs four health points; touching a resting one is
+//! fatal.  Either way the hit uses the spike up.
+//!
+//! Java also removes the source of *every* trigger, even of one meant for
+//! another object.  That is a bug there and not copied.
 //!
 //! Tile / tileset identity comes from `object_conf.json`: `tileSet = 14`,
 //! `tile = 33`, `fallingSpeed = 2`, `fallingSpeedMax = 16`.  Falling speed
 //! accelerates by `fallingSpeed` each tick up to `fallingSpeedMax`, mirroring
 //! `FallingSpikeManager.msgUpdate`'s `ySpeed += fallingSpeed` accumulator.
-//!
-//! FIXME(epic-6): confirm tileset 14 tile 33 against the original `JILL1.SHA`
-//! once the SHA dumper grows a visual / PNG output.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -25,6 +23,7 @@ use openjill_core::{
 };
 use openjill_data::jn::JnObject;
 
+use super::enemy_shared::slide_y;
 use crate::asset_cache::AssetCache;
 
 /// SHA tileset that owns the falling spike sprite.
@@ -39,6 +38,12 @@ const FALLING_SPEED: i32 = 2;
 /// Terminal fall speed cap (`FallingSpikeManager.fallingSpeedMax`).
 const FALLING_SPEED_MAX: i32 = 16;
 
+/// Health points a falling spike costs.
+///
+/// REVERSE-ENGINEERED: `FallingSpikeManager.killForce = -4` in
+/// `object_conf.json`.
+const FALLING_DAMAGE: i32 = 4;
+
 /// Falling spike entity.
 pub struct FallingSpikeEntity {
     /// World X position in pixels.
@@ -52,13 +57,8 @@ pub struct FallingSpikeEntity {
     /// Current downward speed in pixels per tick; `0` while parked, positive
     /// once the trigger arms.
     y_speed: i32,
-    /// `true` once the spike lands on a solid cell and the level loop should
-    /// purge it.
+    /// `true` once the spike landed or hit the player.
     removed: bool,
-    /// Player bounding box recorded by the most recent
-    /// [`Self::observe_player`] call; consumed during [`Self::update`] to arm
-    /// the walks-under trigger.
-    last_player_bbox: Option<Rect>,
     /// Pending player-kill classification armed in [`Self::on_touch`] and
     /// drained by the level loop via [`ObjectEntity::take_player_kill`].
     pending_kill: Option<DeathKind>,
@@ -82,54 +82,15 @@ impl FallingSpikeEntity {
             // restores; authored spikes carry y_speed = 0 (parked).
             y_speed: i32::from(item.y_speed()),
             removed: false,
-            last_player_bbox: None,
             pending_kill: None,
             origin: item.clone(),
         }
     }
-
-    /// Returns the column-aligned probe rectangle below the spike that the
-    /// player must enter to arm the fall.
-    ///
-    /// Extends from the spike's bottom edge to the bottom of the map; the
-    /// walks-under detection then fires the moment the player crosses into
-    /// the same column at any depth, matching the spirit of the Java
-    /// reference's switch trigger (which fires regardless of vertical
-    /// distance).
-    fn trigger_zone(&self) -> Rect {
-        Rect::new(self.x, self.y + self.h, self.w, i32::MAX / 2)
-    }
-
-    /// Returns `true` if any cell in the row immediately below the spike's
-    /// bottom edge is solid; mirrors `UtilityObjectEntity.moveObjectDown`'s
-    /// landing check.
-    fn floor_below(&self, backgrounds: &BackgroundGrid) -> bool {
-        let probe_y = self.y + self.h;
-        let cell_y = probe_y.div_euclid(BLOCK_SIZE_I);
-        if cell_y < 0 || cell_y as usize >= backgrounds.height {
-            return true;
-        }
-        let cell_y = cell_y as usize;
-        let cell_x_left = self.x.div_euclid(BLOCK_SIZE_I).max(0) as usize;
-        let cell_x_right = (self.x + self.w - 1).div_euclid(BLOCK_SIZE_I).max(0) as usize;
-        let cell_x_right = cell_x_right.min(backgrounds.width.saturating_sub(1));
-        for cx in cell_x_left..=cell_x_right {
-            if let Some(cell) = backgrounds.get(cx, cell_y)
-                && (!cell.is_passthrough() || cell.is_stair())
-            {
-                return true;
-            }
-        }
-        false
-    }
 }
 
 impl ObjectEntity for FallingSpikeEntity {
-    /// Drives the fall once armed.  Accelerates `y_speed` by `FALLING_SPEED`
-    /// each tick (capped at `FALLING_SPEED_MAX`), advances by `y_speed`
-    /// pixels, then flags removal when the floor cell below blocks further
-    /// motion (the Java reference's `killme` dispatch after `moveObjectDown`
-    /// reports `false`).
+    /// Falls once triggered: accelerates by [`FALLING_SPEED`] per tick up to
+    /// [`FALLING_SPEED_MAX`] and breaks when it cannot move any further.
     fn update(
         &mut self,
         _input: &ActiveInput,
@@ -137,29 +98,14 @@ impl ObjectEntity for FallingSpikeEntity {
         backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
-        if self.removed {
+        if self.removed || self.y_speed <= 0 {
             return;
         }
-
-        if self.y_speed == 0
-            && let Some(player_bbox) = self.last_player_bbox
-            && player_bbox.intersects(&self.trigger_zone())
-        {
-            self.y_speed = FALLING_SPEED;
-        }
-
-        if self.y_speed <= 0 {
-            return;
-        }
-
-        if self.floor_below(backgrounds) {
+        let y_speed = self.y_speed;
+        if slide_y(backgrounds, self.x, &mut self.y, self.w, self.h, y_speed) == 0 {
             self.removed = true;
-            return;
-        }
-
-        self.y += self.y_speed;
-        if self.y_speed < FALLING_SPEED_MAX {
-            self.y_speed = (self.y_speed + FALLING_SPEED).min(FALLING_SPEED_MAX);
+        } else if y_speed < FALLING_SPEED_MAX {
+            self.y_speed += FALLING_SPEED;
         }
     }
 
@@ -179,21 +125,31 @@ impl ObjectEntity for FallingSpikeEntity {
         })
     }
 
-    /// Records the player's bounding box so [`Self::update`] can resolve the
-    /// walks-under trigger.
-    fn observe_player(&mut self, player_bbox: Rect) {
-        self.last_player_bbox = Some(player_bbox);
+    /// Starts the fall on a matching trigger and uses it up.
+    fn receive_trigger(&mut self, link_id: i32) -> bool {
+        let matches = link_id == i32::from(self.origin.counter());
+        if matches {
+            self.y_speed = FALLING_SPEED;
+        }
+        matches
     }
 
-    /// Arms a [`DeathKind::OtherBackground`] kill that the level loop drains
-    /// via [`Self::take_player_kill`] and applies to the player.  No direct
-    /// `DieRestartLevel` dispatch: the player's `Die` sub-state fires it once
-    /// the die animation finishes.
-    fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {
-        if self.removed {
-            return;
+    /// A falling spike costs [`FALLING_DAMAGE`]; a resting one is fatal.
+    fn touch_damage(&self) -> i32 {
+        if self.y_speed == 0 {
+            i32::MAX
+        } else {
+            FALLING_DAMAGE
         }
-        self.pending_kill = Some(DeathKind::OtherBackground);
+    }
+
+    /// Hurts the player and breaks.  The level loop drains the hit through
+    /// [`Self::take_player_kill`].
+    fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {
+        if !self.removed {
+            self.pending_kill = Some(DeathKind::OtherBackground);
+            self.removed = true;
+        }
     }
 
     /// Falling spikes are indestructible; weapons leave them untouched.
@@ -204,8 +160,7 @@ impl ObjectEntity for FallingSpikeEntity {
         Rect::new(self.x, self.y, self.w, self.h)
     }
 
-    /// Returns `true` once the spike has landed and the level loop should
-    /// purge it from the active object list.
+    /// Returns `true` once the spike landed or hit the player.
     fn should_remove(&self) -> bool {
         self.removed
     }
@@ -216,10 +171,9 @@ impl ObjectEntity for FallingSpikeEntity {
         self.pending_kill.take()
     }
 
-    /// Snapshots the live spike for a save game, or `None` once it has landed.
+    /// Snapshots the live spike for a save game, or `None` once it is gone.
     ///
-    /// Persists position and the live fall speed so a mid-fall spike resumes;
-    /// the walks-under trigger re-arms on restore.
+    /// Persists position and the live fall speed so a mid-fall spike resumes.
     fn snapshot(&self) -> Option<JnObject> {
         if self.removed {
             return None;
@@ -235,9 +189,8 @@ impl ObjectEntity for FallingSpikeEntity {
 mod tests {
     use super::{FALLING_SPEED, FALLING_SPEED_MAX, FallingSpikeEntity, TILE_INDEX, TILESET_INDEX};
     use crate::asset_cache::AssetCache;
-    use openjill_core::layout::BLOCK_SIZE_I;
     use openjill_core::{
-        ActiveInput, BackgroundEntity, BackgroundGrid, MessageDispatcher, ObjectEntity, Rect,
+        ActiveInput, BackgroundEntity, BackgroundGrid, MessageDispatcher, ObjectEntity,
         RenderCommand, RuntimeState,
     };
     use openjill_data::jn::JnFile;
@@ -295,44 +248,54 @@ mod tests {
         jn.objects()[0].clone()
     }
 
-    /// Unit under test: [`FallingSpikeEntity::observe_player`] +
+    /// Unit under test: [`FallingSpikeEntity::receive_trigger`] and
     /// [`FallingSpikeEntity::update`].
     ///
-    /// Invariants asserted: walks-under arms the fall; subsequent ticks
-    /// advance the spike downward and accelerate `y_speed` up to
-    /// [`FALLING_SPEED_MAX`].
+    /// Invariants asserted: only the matching trigger starts (and uses up) the
+    /// fall; the spike accelerates to at most [`FALLING_SPEED_MAX`] and is gone
+    /// after it reached the bottom of the map.
     #[test]
-    fn falling_spike_walks_under_then_falls() {
-        let cache = AssetCache::synthetic();
-        let mut spike = FallingSpikeEntity::new(&synthetic_falling_spike_at(32, 32), &cache);
-        let player_bbox = Rect::new(32, 80, BLOCK_SIZE_I, BLOCK_SIZE_I);
+    fn matching_trigger_makes_the_spike_fall() {
+        let mut item = synthetic_falling_spike_at(32, 32);
+        item.set_counter(5);
+        let mut spike = FallingSpikeEntity::new(&item, &AssetCache::synthetic());
         let backgrounds = open_grid(8, 16);
-        let input = ActiveInput::default();
-        let state = RuntimeState::new();
-        let mut dispatcher = MessageDispatcher::new();
+        let tick = |spike: &mut FallingSpikeEntity| {
+            let before = spike.bounding_box().y;
+            spike.update(
+                &ActiveInput::default(),
+                &RuntimeState::new(),
+                &backgrounds,
+                &mut MessageDispatcher::new(),
+            );
+            spike.bounding_box().y - before
+        };
 
-        spike.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert_eq!(spike.bounding_box().y, 32, "untriggered spike stays put");
-
-        spike.observe_player(player_bbox);
-        spike.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert_eq!(
-            spike.bounding_box().y,
-            32 + FALLING_SPEED,
-            "first tick post-arm advances by FALLING_SPEED"
-        );
-
-        // Drive enough ticks to reach the speed cap; the spike must keep
-        // falling but not exceed FALLING_SPEED_MAX per tick.
+        assert!(!spike.receive_trigger(4));
+        assert_eq!(tick(&mut spike), 0);
+        assert!(spike.receive_trigger(5));
+        assert_eq!(tick(&mut spike), FALLING_SPEED);
+        assert_eq!(tick(&mut spike), 2 * FALLING_SPEED);
         for _ in 0..32 {
-            spike.update(&input, &state, &backgrounds, &mut dispatcher);
+            assert!(tick(&mut spike) <= FALLING_SPEED_MAX);
         }
-        let prev_y = spike.bounding_box().y;
-        spike.update(&input, &state, &backgrounds, &mut dispatcher);
-        assert!(
-            spike.bounding_box().y - prev_y <= FALLING_SPEED_MAX,
-            "spike fall speed must cap at FALLING_SPEED_MAX"
-        );
+        assert!(spike.should_remove());
+    }
+
+    /// A resting spike kills, a falling one costs four points, and both break.
+    #[test]
+    fn touching_a_spike_hurts_and_breaks_it() {
+        let cache = AssetCache::synthetic();
+        for (falling, damage) in [(false, i32::MAX), (true, 4)] {
+            let mut spike = FallingSpikeEntity::new(&synthetic_falling_spike_at(0, 0), &cache);
+            if falling {
+                spike.receive_trigger(0);
+            }
+            assert_eq!(spike.touch_damage(), damage);
+            spike.on_touch(&RuntimeState::new(), &mut MessageDispatcher::new());
+            assert!(spike.take_player_kill().is_some());
+            assert!(spike.should_remove());
+        }
     }
 
     /// Unit under test: [`FallingSpikeEntity::draw`] uses the SHA-verified

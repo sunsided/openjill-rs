@@ -8,7 +8,7 @@
 //! Movement is driven by the `moveX` / `moveY` speed tables from
 //! `object_conf.json`, indexed by `c = (state + 7) mod 32` (a 32-tick cycle).
 //! Each tick the bee applies its current per-axis speed (snapping at walls via
-//! `slide_x`/`slide_y`) and then picks the next speed magnitude from the
+//! `slide_x`/`fly_y`) and then picks the next speed magnitude from the
 //! table, signed toward the player.
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 37`.  The render slice
@@ -22,7 +22,7 @@ use openjill_core::{
 };
 use openjill_data::jn::JnObject;
 
-use super::enemy_shared::{EnemyRng, slide_x, slide_y};
+use super::enemy_shared::{EnemyRng, fly_y, slide_x};
 use crate::asset_cache::AssetCache;
 
 /// SHA tileset that owns the bees frames (`tileSet = 37`).
@@ -256,7 +256,7 @@ impl ObjectEntity for BeesEntity {
 
         // Y: same, with the "same row -> flip current sign" rule (Java
         // `moveBeesOnY`).
-        slide_y(
+        fly_y(
             backgrounds,
             self.x,
             &mut self.y,
