@@ -102,7 +102,7 @@ impl ObjectEntity for BonusEntity {
             _ => None,
         };
         if let Some(hint) = hint {
-            super::send_hint(hint, dispatcher);
+            super::send_hint(hint, super::MESSAGE_TICKS, 7, dispatcher);
         }
         // Player forms are no items.  Like in Java the bonus stays, so the
         // player can change again; touching it in the same form does nothing.

@@ -8,7 +8,7 @@
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, InventoryItemPayload, InventoryObject,
+    ActiveInput, BackgroundGrid, ClipRect, DeathKind, InventoryItemPayload, InventoryObject,
     MessageDispatcher, MessagePayload, MessageType, ObjectEntity, Rect, RenderCommand,
     RuntimeState,
 };
@@ -21,6 +21,26 @@ const MAP_CODE_MAPDOOR: u16 = 190;
 
 /// DMA map code for a `DOORT` cell (level door requiring a red key).
 const MAP_CODE_DOORT: u16 = 161;
+
+/// Tileset with the two halves of a door.
+///
+/// REVERSE-ENGINEERED: `LockedDoorManager.DOORT_tileset` in `object_conf.json`.
+const DOOR_TILESET: u8 = 20;
+
+/// Upper half of a door.
+///
+/// REVERSE-ENGINEERED: `LockedDoorManager.DOORT_tile` in `object_conf.json`.
+const DOOR_TOP_TILE: u16 = 11;
+
+/// Lower half of a door.
+///
+/// REVERSE-ENGINEERED: `LockedDoorManager.DOORB_tile` in `object_conf.json`.
+const DOOR_BOTTOM_TILE: u16 = 12;
+
+/// EGA color of the door messages (dark blue).
+///
+/// REVERSE-ENGINEERED: `LockedDoorManager.msgColor` in `object_conf.json`.
+const DOOR_TEXT_COLOR: u8 = 1;
 
 /// Locked door entity.
 pub struct LockedDoorEntity {
@@ -39,6 +59,9 @@ pub struct LockedDoorEntity {
     /// `true` when a matching trigger has arrived this tick and `update`
     /// should evaluate the inventory and act.
     triggered: bool,
+    /// Pixels the two halves of an unlocked door have slid apart; `0` while
+    /// it is locked.
+    opening: i32,
     /// `true` once the door has opened and should be removed.
     removed: bool,
     /// The JN object record this entity was built from, re-emitted by
@@ -59,6 +82,7 @@ impl LockedDoorEntity {
             h,
             counter: i32::from(item.counter()),
             triggered: false,
+            opening: 0,
             origin: item.clone(),
             removed: false,
         }
@@ -76,6 +100,11 @@ impl ObjectEntity for LockedDoorEntity {
         backgrounds: &BackgroundGrid,
         dispatcher: &mut MessageDispatcher,
     ) {
+        if self.opening > 0 {
+            self.opening += 1;
+            self.removed = self.opening >= BLOCK_SIZE_I;
+            return;
+        }
         if !self.triggered {
             return;
         }
@@ -110,13 +139,18 @@ impl ObjectEntity for LockedDoorEntity {
             }
             dispatcher.send(
                 MessageType::StatusBarText,
-                MessagePayload::Text(open_message(required_key).to_string()),
+                door_text(open_message(required_key)),
             );
-            self.removed = true;
+            // Doors slide open, the gates on the map vanish at once.
+            if required_key == InventoryObject::Gem {
+                self.removed = true;
+            } else {
+                self.opening = 1;
+            }
         } else {
             dispatcher.send(
                 MessageType::StatusBarText,
-                MessagePayload::Text(lock_message(required_key).to_string()),
+                door_text(lock_message(required_key)),
             );
         }
     }
@@ -126,10 +160,35 @@ impl ObjectEntity for LockedDoorEntity {
         true
     }
 
-    /// Door sprite is rendered by the background layer; the object entity
-    /// draws nothing.
+    /// The background draws a locked door, so the entity draws nothing.
     fn draw(&self) -> Option<RenderCommand> {
         None
+    }
+
+    /// Draws the two halves of an unlocked door sliding apart.
+    fn draw_multi(&self) -> Vec<RenderCommand> {
+        if self.opening == 0 {
+            return Vec::new();
+        }
+        let clip = Some(ClipRect {
+            x: self.x,
+            y: self.y,
+            width: BLOCK_SIZE_I as u32,
+            height: 2 * BLOCK_SIZE_I as u32,
+        });
+        [
+            (DOOR_TOP_TILE, -self.opening),
+            (DOOR_BOTTOM_TILE, BLOCK_SIZE_I + self.opening),
+        ]
+        .map(|(tile, dy)| RenderCommand::Blit {
+            tileset: DOOR_TILESET,
+            tile,
+            x: self.x,
+            y: self.y + dy,
+            opaque: true,
+            clip,
+        })
+        .to_vec()
     }
 
     /// Direct player touch does not open the door; opening is trigger-driven.
@@ -153,7 +212,7 @@ impl ObjectEntity for LockedDoorEntity {
     /// The trigger arming re-derives from the linked switch on restore, so only
     /// the authored record (position + link id via `counter`) is persisted.
     fn snapshot(&self) -> Option<JnObject> {
-        if self.removed {
+        if self.removed || self.opening > 0 {
             return None;
         }
         let mut obj = self.origin.clone();
@@ -190,6 +249,15 @@ fn open_cell_code(backgrounds: &BackgroundGrid, cell_x: i32, cell_y: i32) -> u16
     .or_else(|| cell(cell_x, cell_y + 1))
     .and_then(|neighbour| neighbour.dma_map_code())
     .unwrap_or(0)
+}
+
+/// Builds a message bar payload with the timing and color of door messages.
+fn door_text(text: &str) -> MessagePayload {
+    MessagePayload::StatusText {
+        text: text.to_string(),
+        ticks: super::MESSAGE_TICKS,
+        color: DOOR_TEXT_COLOR,
+    }
 }
 
 /// Resolves a DMA map code to the inventory item the door requires.
@@ -333,7 +401,7 @@ mod tests {
             received
                 .iter()
                 .any(|(t, p)| *t == MessageType::StatusBarText
-                    && *p == MessagePayload::Text("THE GATE OPENS".to_string())),
+                    && *p == super::door_text("THE GATE OPENS")),
             "should dispatch status bar text"
         );
         assert!(
@@ -348,6 +416,34 @@ mod tests {
             "should replace the door cell"
         );
         assert!(door.should_remove(), "door should be flagged for removal");
+    }
+
+    /// Unit under test: the opening animation of a red-key door.
+    ///
+    /// Invariants asserted: the halves move apart by one pixel per tick, a
+    /// second trigger takes no second key, a saved game no longer holds the
+    /// door, and it is gone after 16 ticks.
+    #[test]
+    fn red_key_door_slides_open() {
+        let mut door = LockedDoorEntity::new(&synthetic_door_object(), &AssetCache::synthetic());
+        let mut dispatcher = MessageDispatcher::new();
+        let mut state = RuntimeState::new();
+        state.inventory.push(InventoryObject::RedKey);
+        let grid = grid_with_map_code(0);
+        assert!(door.draw_multi().is_empty());
+        for opened in 1..16 {
+            door.receive_trigger(1);
+            door.update(&Default::default(), &state, &grid, &mut dispatcher);
+            assert!(!door.should_remove());
+            assert!(door.snapshot().is_none());
+            let tops = door.draw_multi().into_iter().map(|half| match half {
+                openjill_core::RenderCommand::Blit { y, .. } => y,
+                other => panic!("expected a sprite, got {other:?}"),
+            });
+            assert_eq!(tops.collect::<Vec<_>>(), [-opened, 16 + opened]);
+        }
+        door.update(&Default::default(), &state, &grid, &mut dispatcher);
+        assert!(door.should_remove());
     }
 
     /// Unit under test: trigger when gem is missing shows lock message, door stays.
@@ -375,7 +471,7 @@ mod tests {
             received[0],
             (
                 MessageType::StatusBarText,
-                MessagePayload::Text("YOU NEED A GEM TO PASS".to_string()),
+                super::door_text("YOU NEED A GEM TO PASS"),
             )
         );
         assert!(

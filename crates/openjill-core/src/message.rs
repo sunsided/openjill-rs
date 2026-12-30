@@ -92,7 +92,7 @@ impl InventoryItemPayload {
 /// | `ChangeLevel` | `CheckpointChangeLevel`, `CheckpointChangeLevelPrevious` |
 /// | `InventoryItem` | `InventoryItem` |
 /// | `Count` | `InventoryLife`, `InventoryPoint`, `Trigger` |
-/// | `Text` | `StatusBarText` |
+/// | `StatusText` | `StatusBarText`, `HintText` |
 /// | `Move` | `PlayerMove` |
 /// | `SpawnAt` | `CreateObject` |
 /// | `SetBackground` | `Background` |
@@ -105,8 +105,15 @@ pub enum MessagePayload {
     InventoryItem(InventoryItemPayload),
     /// Integer count (lives delta, score delta, etc.).
     Count(i32),
-    /// Text string (status bar text, message box content).
-    Text(String),
+    /// Text for the message bar.
+    StatusText {
+        /// Text to show.
+        text: String,
+        /// Number of ticks it stays.
+        ticks: u32,
+        /// EGA color index (`0..=7`).
+        color: u8,
+    },
     /// Signed pixel delta `(dx, dy)` for movement messages such as `PlayerMove`.
     Move(i32, i32),
     /// Spawn-position, initial velocity, and object type for a `CreateObject`
@@ -370,7 +377,11 @@ mod tests {
         let (handler_b, buf_b) = RecordingHandler::new();
         dispatcher.subscribe(MessageType::StatusBarText, Box::new(handler_b));
 
-        let payload = MessagePayload::Text(String::from("level 1"));
+        let payload = MessagePayload::StatusText {
+            text: String::from("level 1"),
+            ticks: 20,
+            color: 2,
+        };
         dispatcher.send(MessageType::StatusBarText, payload.clone());
 
         assert_eq!(buf_a.lock().unwrap().len(), 1);

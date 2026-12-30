@@ -74,7 +74,7 @@ impl ObjectEntity for SwitchEntity {
         if !self.player_near {
             return;
         }
-        super::send_hint(HINT, dispatcher);
+        super::send_hint(HINT, super::MESSAGE_TICKS, super::HINT_COLOR, dispatcher);
         let wanted = if input.contains(&InputCommand::Up) {
             SWITCH_OFF
         } else if input.contains(&InputCommand::Duck) {

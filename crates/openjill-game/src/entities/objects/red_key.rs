@@ -4,7 +4,6 @@
 //! adds an [`InventoryObject::RedKey`] entry to the inventory and flags itself
 //! for removal on touch.
 
-use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
     ActiveInput, BackgroundGrid, DeathKind, InventoryItemPayload, InventoryObject,
     MessageDispatcher, MessagePayload, MessageType, ObjectEntity, Rect, RenderCommand,
@@ -51,8 +50,8 @@ pub struct RedKeyEntity {
 impl RedKeyEntity {
     /// Builds a red key pickup from a JN object record.
     pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
+        let w = i32::from(item.width());
+        let h = i32::from(item.height());
         Self {
             x: i32::from(item.x()),
             y: i32::from(item.y()),
@@ -103,7 +102,12 @@ impl ObjectEntity for RedKeyEntity {
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::RedKey)),
         );
         super::point::award(POINTS, self.x, self.y, dispatcher);
-        super::send_hint("USE KEYS TO OPEN DOORS", dispatcher);
+        super::send_hint(
+            "USE KEYS TO OPEN DOORS",
+            super::MESSAGE_TICKS,
+            super::HINT_COLOR,
+            dispatcher,
+        );
         self.removed = true;
     }
 

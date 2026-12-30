@@ -90,11 +90,26 @@ pub use switch::SwitchEntity;
 pub use toggle_wall::ToggleWallEntity;
 pub use touch_trigger::TouchTriggerEntity;
 
-/// Shows `text` in the message bar unless the player has already seen it.
-fn send_hint(text: &str, dispatcher: &mut MessageDispatcher) {
+/// Ticks most messages stay in the message bar.
+///
+/// REVERSE-ENGINEERED: `msgTime` in `object_conf.json`.
+const MESSAGE_TICKS: u32 = 20;
+
+/// EGA color of most hints (green).
+///
+/// REVERSE-ENGINEERED: `msgColor` in `object_conf.json`.
+const HINT_COLOR: u8 = 2;
+
+/// Shows `text` in the message bar for `ticks` ticks in `color`, unless the
+/// player has already seen it.
+fn send_hint(text: &str, ticks: u32, color: u8, dispatcher: &mut MessageDispatcher) {
     dispatcher.send(
         MessageType::HintText,
-        MessagePayload::Text(text.to_string()),
+        MessagePayload::StatusText {
+            text: text.to_string(),
+            ticks,
+            color,
+        },
     );
 }
 
@@ -355,18 +370,17 @@ mod tests {
     /// Preconditions: a synthetic JN object record carries `object_type = 1`.
     ///
     /// Invariants asserted: the returned entity reports neither `is_player`
-    /// nor `is_checkpoint`, and its bounding box matches a single 16x16 block
-    /// (the placeholder fallback for zero-dimensions JN records).
+    /// nor `is_checkpoint`, and its bounding box is as small as the record says,
+    /// like in Java.
     #[test]
     fn make_object_entity_returns_apple_for_type_one() {
         let cache = AssetCache::synthetic();
-        let item = synthetic_object_of_type(1);
+        let item = openjill_data::jn::JnObject::spawned(1, 0, 0, 12, 12);
         let entity = make_object_entity(1, &item, None, &cache);
         assert!(!entity.is_player());
         assert!(!entity.is_checkpoint());
         let bbox = entity.bounding_box();
-        assert_eq!(bbox.w, 16);
-        assert_eq!(bbox.h, 16);
+        assert_eq!((bbox.w, bbox.h), (12, 12));
     }
 
     /// Unit under test: [`ObjectEntity::snapshot`] for the pickup / static-tile

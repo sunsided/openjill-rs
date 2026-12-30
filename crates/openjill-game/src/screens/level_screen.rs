@@ -51,7 +51,7 @@ use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::jn_object_layer::render_jn_text_layer;
 use crate::screens::push_typed;
 use crate::screens::text_box::TextBox;
-use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
+use crate::status_bar::{GAME_AREA_CLIP, STATUS_BAR_TEXT_COLOR, message_bar_commands};
 
 /// Embedded `level_messagebox_vga.json` layout resource from the Java reference port.
 const LEVEL_MESSAGEBOX_JSON: &str = include_str!("../../resources/level_messagebox_vga.json");
@@ -180,7 +180,7 @@ const SCORE_Y_INV: i32 = 16;
 const SCORE_COLOR: u8 = 4;
 
 /// Pixel width of one small-font glyph (confirmed from JILL1.SHA font tileset 2).
-const SMALL_FONT_CHAR_W: i32 = 6;
+pub(crate) const SMALL_FONT_CHAR_W: i32 = 6;
 
 /// EGA palette index used to erase the score region before each redraw.
 ///
@@ -351,13 +351,33 @@ enum StatusUpdate {
     /// reference: `true` appends a copy, `false` removes the first occurrence
     /// (no-op when the inventory does not contain `item`).
     Item(InventoryObject, bool),
-    /// Status-bar text replacement from a `StatusBarText` message payload.
-    Text(String),
-    /// Message bar text that is shown only once.
-    Hint(String),
+    /// Text, ticks and color from a `StatusBarText` message payload.
+    Text(String, u32, u8),
+    /// Like [`Self::Text`], but shown only once.
+    Hint(String, u32, u8),
     /// Position of the VCL text a `MessageBox` message opens.
     MessageBox(i32),
 }
+
+/// Message shown at the start of every level.
+///
+/// REVERSE-ENGINEERED: `beginLevel` in `messages.properties`.
+const BEGIN_TEXT: &str = "Press F1 for help";
+
+/// Ticks [`BEGIN_TEXT`] stays.
+const BEGIN_TEXT_TICKS: u32 = 10;
+
+/// Letters of the cheats: invincibility with a key, a gem, a high jump, and
+/// outlines around invisible objects.
+///
+/// REVERSE-ENGINEERED: `AbstractExecutingStdLevel.keyTyped`.
+const CHEAT_KEYS: [char; 4] = ['x', 'g', 'h', 'i'];
+
+/// How often a cheat letter has to be typed.
+const CHEAT_PRESSES: u8 = 3;
+
+/// Palette index of the outlines around invisible objects (bright cyan).
+const OUTLINE_COLOR: u8 = 11;
 
 /// Shared queue of status updates collected from the dispatcher subscribers.
 type StatusInbox = Arc<Mutex<Vec<StatusUpdate>>>;
@@ -597,16 +617,15 @@ pub struct LevelScreen {
     /// status-bar text reset) land on the same frame the dispatcher delivered
     /// the message.
     status_inbox: StatusInbox,
-    /// Currently displayed status-bar text, or `None` when no message is
-    /// active.
+    /// Currently displayed status-bar text with its color, or `None` when no
+    /// message is active.
     ///
     /// Set by an incoming `StatusBarText` message and cleared when
     /// [`Self::status_text_ticks`] reaches zero.
-    status_text: Option<String>,
+    status_text: Option<(String, u8)>,
     /// Remaining ticks before the active status-bar text is cleared.
     ///
-    /// Seeded to [`LEVEL_MESSAGE_TICKS`] (72 ticks ≈ 4 s) on every new
-    /// `StatusBarText` message; counted down each tick by [`Self::tick`].
+    /// Set by every new message; counted down each tick by [`Self::tick`].
     status_text_ticks: u32,
     /// Whether the NOISE toggle key was held last tick, for rising-edge
     /// detection so one key press flips the toggle exactly once.
@@ -615,6 +634,14 @@ pub struct LevelScreen {
     turtle_key_was_down: bool,
     /// Whether the god-mode toggle key was held last tick (rising-edge detect).
     god_key_was_down: bool,
+    /// Whether P was held last tick (rising-edge detect).
+    stop_key_was_down: bool,
+    /// Whether F1 was held last tick (rising-edge detect).
+    help_key_was_down: bool,
+    /// How often each of the [`CHEAT_KEYS`] was typed since it last worked.
+    cheat_presses: [u8; CHEAT_KEYS.len()],
+    /// `true` once the I cheat outlines objects without a picture.
+    show_invisible: bool,
     /// Whether the SAVE key was held last tick (rising-edge detect, so one
     /// press opens the menu exactly once).
     save_key_was_down: bool,
@@ -802,11 +829,15 @@ impl LevelScreen {
             entity_dispatcher,
             sky_color,
             status_inbox,
-            status_text: None,
-            status_text_ticks: 0,
+            status_text: Some((BEGIN_TEXT.to_string(), STATUS_BAR_TEXT_COLOR)),
+            status_text_ticks: BEGIN_TEXT_TICKS,
             noise_key_was_down: false,
             turtle_key_was_down: false,
             god_key_was_down: false,
+            stop_key_was_down: false,
+            help_key_was_down: false,
+            cheat_presses: [0; CHEAT_KEYS.len()],
+            show_invisible: false,
             save_key_was_down: false,
             restore_key_was_down: false,
             pause_key_was_down: false,
@@ -946,6 +977,34 @@ impl LevelScreen {
             .map(|obj| obj.bounding_box())
     }
 
+    /// Counts typed cheat letters and grants what a letter typed
+    /// [`CHEAT_PRESSES`] times unlocks.
+    fn type_cheats(&mut self, state: &mut RuntimeState) {
+        let has_invincibility = state.inventory.contains(&InventoryObject::Invincibility);
+        for typed in &state.text_input {
+            let typed = typed.to_ascii_lowercase();
+            let Some(index) = CHEAT_KEYS.iter().position(|key| *key == typed) else {
+                continue;
+            };
+            self.cheat_presses[index] += 1;
+            if self.cheat_presses[index] < CHEAT_PRESSES {
+                continue;
+            }
+            self.cheat_presses[index] = 0;
+            match typed {
+                'x' if !has_invincibility => {
+                    state.inventory.push(InventoryObject::Invincibility);
+                    state.inventory.push(InventoryObject::RedKey);
+                    state.health = LIFEBAR_MAX;
+                }
+                'g' => state.inventory.push(InventoryObject::Gem),
+                'h' => state.inventory.push(InventoryObject::HighJump),
+                'i' => self.show_invisible = true,
+                _ => {}
+            }
+        }
+    }
+
     /// Returns `true` from the hit that kills the player until the restart.
     fn player_is_dying(&self) -> bool {
         self.objects
@@ -1028,6 +1087,10 @@ impl LevelScreen {
         if let Some((damage, kind)) = pending_kill
             && state.invincibility_ticks == 0
             && !state.invincible
+            && !state.inventory.contains(&InventoryObject::Invincibility)
+            && !objects[player_idx]
+                .snapshot()
+                .is_some_and(|jill| jill.state() == PLAYER_STATE_BEGIN)
         {
             state.health = state.health.saturating_sub(damage).max(0);
             state.invincibility_ticks = openjill_core::PLAYER_INVINCIBILITY_TICKS;
@@ -1352,7 +1415,11 @@ impl LevelScreen {
         for obj in self.objects.iter().rev() {
             let bbox = obj.bounding_box();
             if game_rect.intersects(&bbox) {
-                for cmd in obj.draw_multi() {
+                let pictures = obj.draw_multi();
+                if self.show_invisible && pictures.is_empty() {
+                    commands.extend(outline(bbox, self.viewport_x, self.viewport_y));
+                }
+                for cmd in pictures {
                     commands.push(translate_object_command(
                         cmd,
                         self.viewport_x,
@@ -1506,10 +1573,8 @@ impl LevelScreen {
     /// Mirrors the [`PendingRequest`] inbox drain: handlers registered in
     /// [`LevelScreen::new`] push one [`StatusUpdate`] per dispatched message,
     /// and this drain pass converts those queued updates into mutations on
-    /// `state` and `self`.  `StatusUpdate::Text` resets the
-    /// [`LEVEL_MESSAGE_TICKS`] countdown so a second message extends the
-    /// display rather than letting an in-flight clear short-circuit the new
-    /// text.
+    /// `state` and `self`.  Every text restarts the countdown, so an earlier
+    /// message never clears a newer one.
     fn pump_status_inbox(&mut self, state: &mut RuntimeState) {
         let updates: Vec<StatusUpdate> = {
             let mut queue = self
@@ -1550,14 +1615,15 @@ impl LevelScreen {
                         state.inventory.remove(idx);
                     }
                 }
-                StatusUpdate::Text(text) => {
-                    self.status_text = Some(text);
-                    self.status_text_ticks = LEVEL_MESSAGE_TICKS;
+                StatusUpdate::Text(text, ticks, color) => {
+                    self.status_text = Some((text, color));
+                    self.status_text_ticks = ticks;
                 }
-                StatusUpdate::Hint(text) => {
+                StatusUpdate::Hint(text, ticks, color) => {
                     if !state.seen_hints.contains(&text) {
                         state.seen_hints.push(text.clone());
-                        self.show_status(&text);
+                        self.status_text = Some((text, color));
+                        self.status_text_ticks = ticks;
                     }
                 }
                 StatusUpdate::MessageBox(id) => {
@@ -1720,8 +1786,8 @@ impl LevelScreen {
         // Message bar text: only emit when an active message is being
         // displayed.  The FillRect erases the entire bar so leftover glyphs
         // from a previous message do not bleed past the new text length.
-        if let Some(text) = self.status_text.as_ref() {
-            commands.extend(message_bar_commands(text));
+        if let Some((text, color)) = &self.status_text {
+            commands.extend(message_bar_commands(text, *color));
         }
 
         // Control-panel names of what the jump and throw keys do now.
@@ -1990,8 +2056,13 @@ impl ScreenHandler for LevelScreen {
         }
         self.god_key_was_down = god_down;
 
-        if toggles_active && state.text_input.iter().any(|c| matches!(c, 'p' | 'P')) {
+        let stop_down = input.contains(&InputCommand::TogglePause);
+        if toggles_active && stop_down && !self.stop_key_was_down {
             self.paused = !self.paused;
+        }
+        self.stop_key_was_down = stop_down;
+        if toggles_active {
+            self.type_cheats(state);
         }
 
         // Control-panel SAVE / RESTORE: open the slot-picker overlay on the
@@ -2002,6 +2073,7 @@ impl ScreenHandler for LevelScreen {
         let mut menu_transition: Option<ScreenTransition> = None;
         let save_down = input.contains(&InputCommand::Save);
         let restore_down = input.contains(&InputCommand::Restore);
+        let help_down = input.contains(&InputCommand::Help);
         // Q asks before leaving, like Escape; it quits only from the title menu.
         let pause_down =
             input.contains(&InputCommand::Pause) || input.contains(&InputCommand::Quit);
@@ -2015,6 +2087,9 @@ impl ScreenHandler for LevelScreen {
                 self.open_control_menu(ControlMenuKind::Save);
             } else if restore_down && !self.restore_key_was_down {
                 self.open_control_menu(ControlMenuKind::Load);
+            } else if help_down && !self.help_key_was_down {
+                let text = self.texts.first();
+                self.text_box = text.map(|entry| TextBox::new(entry.text()));
             } else if pause_down && !self.pause_key_was_down {
                 // Escape opens the "really quit?" confirmation rather than
                 // leaving the level outright (Java `doEscape` enables the menu).
@@ -2025,6 +2100,7 @@ impl ScreenHandler for LevelScreen {
         }
         self.save_key_was_down = save_down;
         self.restore_key_was_down = restore_down;
+        self.help_key_was_down = help_down;
         self.pause_key_was_down = pause_down;
 
         // While a control menu is open it consumes a key (confirm / cancel /
@@ -2146,12 +2222,8 @@ impl ScreenHandler for LevelScreen {
 
         self.drain_entity_dispatcher();
 
-        // Status-bar text countdown: clear the active message after
-        // `LEVEL_MESSAGE_TICKS` ticks so a one-off pickup hint vanishes
-        // without a follow-up `StatusBarText` send.  Runs after the overlay
-        // has already been rendered for this frame so the message is visible
-        // on the tick it expires, mirroring the level-message-box countdown
-        // above.
+        // Runs after the frame was drawn, so the text is visible on the tick
+        // it expires.
         if self.status_text_ticks > 0 {
             self.status_text_ticks -= 1;
             if self.status_text_ticks == 0 {
@@ -2242,9 +2314,9 @@ impl ScreenHandler for LevelScreen {
         self.save_slot_names = names;
     }
 
-    /// Shows `text` in the message bar like a `StatusBarText` message.
+    /// Shows `text` in the message bar long enough to read an error.
     fn show_status(&mut self, text: &str) {
-        self.status_text = Some(text.to_string());
+        self.status_text = Some((text.to_string(), STATUS_BAR_TEXT_COLOR));
         self.status_text_ticks = LEVEL_MESSAGE_TICKS;
     }
 }
@@ -2298,10 +2370,12 @@ impl MessageHandler for StatusInboxHandler {
             (MessageType::InventoryItem, MessagePayload::InventoryItem(payload)) => {
                 StatusUpdate::Item(payload.item, payload.add)
             }
-            (MessageType::StatusBarText, MessagePayload::Text(text)) => {
-                StatusUpdate::Text(text.clone())
+            (MessageType::StatusBarText, MessagePayload::StatusText { text, ticks, color }) => {
+                StatusUpdate::Text(text.clone(), *ticks, *color)
             }
-            (MessageType::HintText, MessagePayload::Text(text)) => StatusUpdate::Hint(text.clone()),
+            (MessageType::HintText, MessagePayload::StatusText { text, ticks, color }) => {
+                StatusUpdate::Hint(text.clone(), *ticks, *color)
+            }
             (MessageType::MessageBox, MessagePayload::Count(id)) => StatusUpdate::MessageBox(*id),
             _ => return,
         };
@@ -2632,11 +2706,48 @@ pub fn place_player_at_checkpoint(jn: &mut JnFile, level_number: i32) {
         .position(|obj| obj.object_type() == PLAYER_OBJECT_TYPE);
     if let Some(player) = player.and_then(|index| jn.object_mut(index)) {
         player.set_position(x, bottom.saturating_sub(player.height()));
+    }
+    begin_player(jn);
+}
+
+/// Lets the player rise out of the ground where they stand in `jn`.
+pub fn begin_player(jn: &mut JnFile) {
+    let player = jn
+        .objects()
+        .iter()
+        .position(|obj| obj.object_type() == PLAYER_OBJECT_TYPE);
+    if let Some(player) = player.and_then(|index| jn.object_mut(index)) {
         player.set_speed(0, 0);
         player.set_state(PLAYER_STATE_BEGIN);
         player.set_sub_state(0);
         player.set_state_count(0);
     }
+}
+
+/// Outlines the world rectangle `area` inside the game area.
+fn outline(area: Rect, viewport_x: i32, viewport_y: i32) -> Vec<RenderCommand> {
+    let (x, y) = (area.x + viewport_x, area.y + viewport_y);
+    let (right, bottom) = (x + area.w, y + area.h);
+    [
+        (x, y, right, y + 1),
+        (x, bottom - 1, right, bottom),
+        (x, y, x + 1, bottom),
+        (right - 1, y, right, bottom),
+    ]
+    .into_iter()
+    .filter_map(|(left, top, right, bottom)| {
+        let (left, top) = (left.max(0), top.max(0));
+        let width = u32::try_from(right.min(GAME_AREA_W as i32) - left).ok()?;
+        let height = u32::try_from(bottom.min(GAME_AREA_H as i32) - top).ok()?;
+        Some(RenderCommand::FillRect {
+            x: GAME_AREA_X + left,
+            y: GAME_AREA_Y + top,
+            width,
+            height,
+            color: OUTLINE_COLOR,
+        })
+    })
+    .collect()
 }
 
 /// Returns the message-box text lines for the destination `level_number`,
@@ -4658,18 +4769,57 @@ mod tests {
     /// Preconditions: the immunity after a hit is running; it counts down only
     /// while the world runs.
     ///
-    /// Invariants asserted: the first press stops the world, the second lets
-    /// it run on.
+    /// Invariants asserted: the first press stops the world, holding the key
+    /// changes nothing, and the second press lets it run on.
     #[test]
     fn p_pauses_the_world() {
         let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
         let mut state = RuntimeState::new();
         state.invincibility_ticks = 20;
-        for (keys, expected) in [("", 19), ("p", 19), ("", 19), ("P", 18), ("", 17)] {
-            state.text_input = keys.chars().collect();
-            screen.tick(&ActiveInput::new(), &mut state);
+        for (down, expected) in [
+            (false, 19),
+            (true, 19),
+            (true, 19),
+            (false, 19),
+            (true, 18),
+            (false, 17),
+        ] {
+            let mut input = ActiveInput::new();
+            if down {
+                input.insert(InputCommand::TogglePause);
+            }
+            screen.tick(&input, &mut state);
             assert_eq!(state.invincibility_ticks, expected);
         }
+    }
+
+    /// Unit under test: `LevelScreen::type_cheats`.
+    ///
+    /// Preconditions: an empty inventory and little health.
+    ///
+    /// Invariants asserted: a letter works on every third press, upper or
+    /// lower case; X fills the health bar and works only once.
+    #[test]
+    fn cheats_work_on_the_third_press() {
+        use openjill_core::InventoryObject::{Gem, HighJump, Invincibility, RedKey};
+        let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
+        let mut state = RuntimeState::new();
+        state.inventory.clear();
+        state.health = 1;
+        let mut typed = |text: &str| {
+            state.text_input = text.chars().collect();
+            screen.tick(&ActiveInput::new(), &mut state);
+            (state.inventory.clone(), state.health)
+        };
+        assert_eq!(typed("gGh"), (vec![], 1));
+        assert_eq!(typed("g"), (vec![Gem], 1));
+        assert_eq!(typed("hh"), (vec![Gem, HighJump], 1));
+        let cheated = (
+            vec![Gem, HighJump, Invincibility, RedKey],
+            super::LIFEBAR_MAX,
+        );
+        assert_eq!(typed("xxx"), cheated);
+        assert_eq!(typed("xxx"), cheated);
     }
 
     /// Unit under test: [`MessageType::StatusBarText`] writes a `DrawText`
@@ -4689,7 +4839,11 @@ mod tests {
         let (mut screen, mut dispatcher) = screen_with_dispatcher(bytes, 1);
         dispatcher.send(
             MessageType::StatusBarText,
-            MessagePayload::Text(String::from("PICK UP THE GEM")),
+            MessagePayload::StatusText {
+                text: String::from("PICK UP THE GEM"),
+                ticks: LEVEL_MESSAGE_TICKS,
+                color: 2,
+            },
         );
 
         let input = ActiveInput::new();
@@ -4764,13 +4918,13 @@ mod tests {
     /// Unit under test: `LevelScreen::draw_objects`.
     ///
     /// Preconditions: the player is the first record and shares its position
-    /// with an apple.
+    /// with a rock.
     ///
     /// Invariant asserted: the player's sprite is the last one drawn, so it is
-    /// in front of the apple.
+    /// in front of the rock.
     #[test]
     fn player_is_drawn_in_front_of_other_objects() {
-        let bytes = jn_bytes_with_typed_objects(&[(0, 0, 100, 100), (1, 0, 100, 100)]);
+        let bytes = jn_bytes_with_typed_objects(&[(0, 0, 100, 100), (35, 0, 100, 100)]);
         let (mut screen, _) = screen_with_dispatcher(bytes, 1);
         let commands = screen.draw_objects();
         let player = screen.objects[0].draw();
@@ -4850,6 +5004,42 @@ mod tests {
                 crate::entities::objects::make_object_entity(35, &rock, None, &synthetic_cache());
             screen.tick(&ActiveInput::new(), &mut state);
             assert_eq!(state.health, 5);
+        }
+    }
+
+    /// Unit under test: `LevelScreen::dispatch_player_touches`.
+    ///
+    /// Preconditions: a rolling rock lies on the player, who either rises out
+    /// of the ground or carries the invincibility item.
+    ///
+    /// Invariant asserted: neither loses health.
+    #[test]
+    fn rising_or_invincible_player_is_not_hurt() {
+        for (player_state, item) in [
+            (super::PLAYER_STATE_BEGIN, None),
+            (0, Some(super::InventoryObject::Invincibility)),
+        ] {
+            let bytes = jn_bytes_with_typed_objects(&[(0, 0, 100, 100), (35, 0, 100, 100)]);
+            let mut jn = JnFile::from_bytes(bytes).expect("synthetic JN parses");
+            jn.object_mut(0).expect("player").set_state(player_state);
+            let (mut screen, _) = screen_with_dispatcher(jn.to_bytes(), 1);
+            let mut state = RuntimeState::new();
+            state.inventory.extend(item);
+            screen.dispatch_player_touches(&mut state);
+            assert_eq!(state.health, RuntimeState::new().health);
+        }
+    }
+
+    /// Unit under test: `outline`.
+    ///
+    /// Invariant asserted: an area that sticks out of the game area on the left
+    /// has no left edge, and the other edges end at the border.
+    #[test]
+    fn outlines_stay_inside_the_game_area() {
+        let edges = super::outline(openjill_core::Rect::new(-10, 20, 30, 16), 0, 0);
+        assert_eq!(edges.len(), 3);
+        for edge in edges {
+            assert!(matches!(edge, RenderCommand::FillRect { x, .. } if x >= super::GAME_AREA_X));
         }
     }
 

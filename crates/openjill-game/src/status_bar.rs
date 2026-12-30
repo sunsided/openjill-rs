@@ -406,7 +406,7 @@ pub const GAME_AREA_CLIP: openjill_core::ClipRect = openjill_core::ClipRect {
 ///
 /// Matches the bright EGA index the level message-box uses for non-title
 /// text; the renderer expands it to the bright variant before drawing.
-const STATUS_BAR_TEXT_COLOR: u8 = 4;
+pub(crate) const STATUS_BAR_TEXT_COLOR: u8 = 4;
 
 /// Status-bar text X offset inside the message bar in framebuffer pixels.
 ///
@@ -429,8 +429,8 @@ const STATUS_BAR_TEXT_X: i32 = 2;
 const STATUS_BAR_TEXT_Y_OFFSET: i32 = 3;
 
 /// Builds the commands that show `text` in the message bar: a fill erasing any
-/// longer previous text, then the text itself.
-pub(crate) fn message_bar_commands(text: &str) -> [RenderCommand; 2] {
+/// longer previous text, then the text itself in EGA color `color_index`.
+pub(crate) fn message_bar_commands(text: &str, color_index: u8) -> [RenderCommand; 2] {
     [
         RenderCommand::FillRect {
             x: 0,
@@ -443,7 +443,7 @@ pub(crate) fn message_bar_commands(text: &str) -> [RenderCommand; 2] {
             text: text.to_string(),
             x: STATUS_BAR_TEXT_X,
             y: MESSAGE_BAR_Y + STATUS_BAR_TEXT_Y_OFFSET,
-            color_index: STATUS_BAR_TEXT_COLOR,
+            color_index,
             font: FontSize::Small,
             clip: None,
         },

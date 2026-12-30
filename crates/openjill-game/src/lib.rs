@@ -57,6 +57,8 @@ static INPUT_COMMAND_KEY_MAP: &[(KeyCode, InputCommand)] = &[
     (KeyCode::KeyS, InputCommand::Save),
     (KeyCode::KeyR, InputCommand::Restore),
     (KeyCode::KeyG, InputCommand::ToggleGodMode),
+    (KeyCode::KeyP, InputCommand::TogglePause),
+    (KeyCode::F1, InputCommand::Help),
 ];
 
 /// Runs the game event loop for the configured data directory and episode.
@@ -583,16 +585,23 @@ mod tests {
     fn active_commands_resolves_ctrl_p_intro_chord() {
         let mut pressed = BTreeSet::new();
 
-        // P alone: tracked, but no standalone command and no chord.
+        // P alone pauses; no chord.
         GameApp::update_pressed_keys(&mut pressed, KeyCode::KeyP, ElementState::Pressed);
         assert!(pressed.contains(&KeyCode::KeyP));
-        assert_eq!(GameApp::active_commands(&pressed), BTreeSet::new());
+        assert_eq!(
+            GameApp::active_commands(&pressed),
+            BTreeSet::from([InputCommand::TogglePause])
+        );
 
         // Ctrl+P: PlayIntro appears alongside Ctrl's ThrowItem.
         GameApp::update_pressed_keys(&mut pressed, KeyCode::ControlLeft, ElementState::Pressed);
         assert_eq!(
             GameApp::active_commands(&pressed),
-            BTreeSet::from([InputCommand::ThrowItem, InputCommand::PlayIntro])
+            BTreeSet::from([
+                InputCommand::ThrowItem,
+                InputCommand::PlayIntro,
+                InputCommand::TogglePause
+            ])
         );
 
         // Releasing P drops the chord (Ctrl's ThrowItem remains).

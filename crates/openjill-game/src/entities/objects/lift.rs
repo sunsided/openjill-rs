@@ -161,7 +161,7 @@ impl ObjectEntity for LiftEntity {
             }
             return;
         };
-        super::send_hint(HINT, dispatcher);
+        super::send_hint(HINT, super::MESSAGE_TICKS, super::HINT_COLOR, dispatcher);
         // `rider` is where the player was before this tick, so a walking player
         // could be carried into a wall.
         if input.contains(&InputCommand::MoveLeft) || input.contains(&InputCommand::MoveRight) {

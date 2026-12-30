@@ -125,7 +125,12 @@ impl ObjectEntity for RockKeyEntity {
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::Gem)),
         );
         super::point::award(POINTS, self.x, self.y, dispatcher);
-        super::send_hint("USE GEMS TO OPEN DOORS ON THE MAP", dispatcher);
+        super::send_hint(
+            "USE GEMS TO OPEN DOORS ON THE MAP",
+            10,
+            super::HINT_COLOR,
+            dispatcher,
+        );
         self.removed = true;
     }
 

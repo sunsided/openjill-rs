@@ -6,7 +6,6 @@
 //! for removal.  It is *not* an inventory item.  A hint apple (`state != 0`)
 //! opens a text box instead.
 
-use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
     ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload, MessageType,
     ObjectEntity, Rect, RenderCommand, RuntimeState,
@@ -74,8 +73,8 @@ impl AppleEntity {
     /// Builds an apple from a JN object record.
     pub fn new(item: &JnObject, cache: &AssetCache) -> Self {
         cache.assert_tile_subset(TILESET, BASE_TILE + FRAME_COUNT, "AppleEntity FRAME_COUNT");
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
+        let w = i32::from(item.width());
+        let h = i32::from(item.height());
         Self {
             x: i32::from(item.x()),
             y: i32::from(item.y()),
@@ -105,7 +104,7 @@ impl ObjectEntity for AppleEntity {
     /// Cycles through `FRAME_COUNT` tiles (each shown for 2 ticks), matching
     /// `AppleManager.msgDraw` / `msgUpdate` from the Java reference.
     fn draw(&self) -> Option<RenderCommand> {
-        let tile = BASE_TILE + (self.frame / 2) % FRAME_COUNT;
+        let tile = BASE_TILE + (FRAME_COUNT - 1) - (self.frame / 2) % FRAME_COUNT;
         Some(RenderCommand::Blit {
             tileset: TILESET,
             tile,
@@ -133,7 +132,12 @@ impl ObjectEntity for AppleEntity {
             return;
         }
         super::point::award(APPLE_POINTS, self.x, self.y, dispatcher);
-        super::send_hint("APPLES GIVE YOU HEALTH", dispatcher);
+        super::send_hint(
+            "APPLES GIVE YOU HEALTH",
+            super::MESSAGE_TICKS,
+            super::HINT_COLOR,
+            dispatcher,
+        );
         dispatcher.send(
             MessageType::InventoryLife,
             MessagePayload::Count(APPLE_LIFE),

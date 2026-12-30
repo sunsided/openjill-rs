@@ -18,7 +18,9 @@ use crate::screens::high_score_entry::HighScoreEntryScreen;
 use crate::screens::intro_screens::{
     credits_screen, noisemaker_screen, ordering_info_screen, story_screen,
 };
-use crate::screens::level_screen::{EPISODE_1_SKY_COLOR, LevelScreen, place_player_at_checkpoint};
+use crate::screens::level_screen::{
+    EPISODE_1_SKY_COLOR, LevelScreen, begin_player, place_player_at_checkpoint,
+};
 use crate::screens::start_menu::StartMenuScreen;
 
 /// Constructs a fresh [`StartMenuScreen`] from the given asset cache and the
@@ -404,8 +406,11 @@ impl GameOrchestrator {
             Some(bytes) => bytes,
             None => self.read_level_file(&self.episode.map_jn())?,
         };
-        let jn = JnFile::from_bytes(bytes.clone()).map_err(LevelLoadError::Parse)?;
-        self.install_level(bytes, MAP_LEVEL)
+        let mut jn = JnFile::from_bytes(bytes).map_err(LevelLoadError::Parse)?;
+        if !is_snapshot {
+            begin_player(&mut jn);
+        }
+        self.install_level(jn.to_bytes(), MAP_LEVEL)
             .map_err(LevelLoadError::Parse)?;
         // Authored files carry leftover bytes where snapshots keep the items
         // beyond slot 16.
@@ -515,7 +520,11 @@ impl GameOrchestrator {
                 // for a name first; `RecordHighScore` then does the reset.
                 if self.score_qualifies(self.state.score) {
                     self.dispatcher.clear();
-                    self.handler = Box::new(HighScoreEntryScreen::new(self.state.score));
+                    self.handler = Box::new(HighScoreEntryScreen::new(
+                        self.state.score,
+                        self.saves.high_scores().to_vec(),
+                        self.last_commands.clone(),
+                    ));
                 } else {
                     self.reset_to_start_menu();
                 }
@@ -1667,9 +1676,10 @@ mod tests {
         };
 
         // Walk on the map, then enter level 1 (captures the live map snapshot).
+        // Jill first rises out of the ground, which takes about 40 ticks.
         orch.force_transition(ScreenTransition::Map);
         orch.tick(&ActiveInput::new());
-        for _ in 0..30 {
+        for _ in 0..70 {
             orch.tick(&walk_right);
         }
         orch.force_transition(ScreenTransition::Level {
@@ -1714,7 +1724,11 @@ mod tests {
             eprintln!("skipping map-entrance test; data directory missing");
             return;
         };
-        let mut orch = orchestrator_with_handler(Box::new(HighScoreEntryScreen::new(1)));
+        let mut orch = orchestrator_with_handler(Box::new(HighScoreEntryScreen::new(
+            1,
+            Vec::new(),
+            Vec::new(),
+        )));
         orch.data_dir = DataDirectory::new(dir);
         orch.cache =
             AssetCache::load(&orch.data_dir, &episode::JILL1).expect("original assets load");

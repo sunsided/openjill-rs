@@ -191,6 +191,11 @@ const DIE_FRAME_COUNT: i32 = 6;
 /// (`PlayerDie0Const.STATECOUNT_STEP_TO_CHANGE_PICTURE = 4`).
 const DIE_STATECOUNT_STEP: i32 = 4;
 
+/// Ticks an idle message stays in the message bar.
+///
+/// REVERSE-ENGINEERED: `PlayerWaitConst.WAIT_MESSAGES`.
+const IDLE_MESSAGE_TICKS: u32 = 47;
+
 /// Sprite tile of Jill looking up.
 ///
 /// REVERSE-ENGINEERED: `PlayerBeginConst.TILE_HEAD_UP_INDEX`.
@@ -1017,13 +1022,22 @@ impl PlayerEntity {
     fn tick_idle(&mut self, dispatcher: &mut MessageDispatcher) {
         if self.state_count >= LANDING_START + TILE_LANDING.len() as i32 {
             self.state_count = 1;
-            super::send_hint("Hey,  your shoes are untied.", dispatcher);
+            super::send_hint(
+                "Hey,  your shoes are untied.",
+                10,
+                super::HINT_COLOR,
+                dispatcher,
+            );
         } else if self.x_speed == 0 && self.y_speed == 0 {
             if self.state_count == IDLE_TICKS[2] {
                 self.idle_message = self.rng.range(0, IDLE_MESSAGES.len() as i32) as usize;
                 dispatcher.send(
                     MessageType::StatusBarText,
-                    MessagePayload::Text(IDLE_MESSAGES[self.idle_message].to_string()),
+                    MessagePayload::StatusText {
+                        text: IDLE_MESSAGES[self.idle_message].to_string(),
+                        ticks: IDLE_MESSAGE_TICKS,
+                        color: super::HINT_COLOR,
+                    },
                 );
             } else if (IDLE_TICKS[4]..LANDING_START).contains(&self.state_count) {
                 self.state_count = 0;

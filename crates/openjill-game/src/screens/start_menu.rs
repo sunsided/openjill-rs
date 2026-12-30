@@ -8,13 +8,14 @@
 //! overlays (info box, load-game) are rendered as `DrawText`/`FillRect`
 //! commands.
 
+use crate::screens::high_score_entry::high_score_panel;
 use crate::screens::intro_background::render_intro_background;
 use crate::screens::jn_object_layer::render_jn_object_layer;
 use crate::screens::level_screen::slot_for_key;
 use crate::screens::text_box::TextBox;
-use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
+use crate::status_bar::{GAME_AREA_CLIP, STATUS_BAR_TEXT_COLOR, message_bar_commands};
 use openjill_core::layout::BLOCK_SIZE_I;
-use openjill_core::layout::{CONTROL_AREA_X, CONTROL_AREA_Y, INVENTORY_AREA_X, INVENTORY_AREA_Y};
+use openjill_core::layout::{INVENTORY_AREA_X, INVENTORY_AREA_Y};
 use openjill_core::runtime::RuntimeState;
 use openjill_core::{
     ActiveInput, FontSize, InputCommand, RenderCommand, ScreenHandler, ScreenTransition, TickResult,
@@ -390,7 +391,7 @@ impl StartMenuScreen {
         ));
         commands.extend(self.render_menu_box());
         commands.extend(self.render_menu_text());
-        commands.extend(self.render_high_score_panel());
+        commands.extend(high_score_panel(self.cfg.high_scores(), None));
         commands.extend(render_jill_portrait(&self.portrait_tiles));
         match &self.overlay {
             Overlay::TextBox(text_box) => commands.extend(text_box.render()),
@@ -398,7 +399,7 @@ impl StartMenuScreen {
             Overlay::None => {}
         }
         if let Some(text) = &self.status {
-            commands.extend(message_bar_commands(text));
+            commands.extend(message_bar_commands(text, STATUS_BAR_TEXT_COLOR));
         }
         commands
     }
@@ -515,62 +516,6 @@ impl StartMenuScreen {
                     clip: None,
                 });
             }
-        }
-
-        commands
-    }
-
-    /// Emits commands for the high-score panel rendered in the control area.
-    fn render_high_score_panel(&self) -> Vec<RenderCommand> {
-        let mut commands = vec![RenderCommand::FillRect {
-            x: CONTROL_AREA_X,
-            y: CONTROL_AREA_Y,
-            width: 64,
-            height: 85,
-            color: 8,
-        }];
-        commands.push(RenderCommand::DrawText {
-            text: String::from("HI SCORES"),
-            x: CONTROL_AREA_X + 5,
-            y: CONTROL_AREA_Y + 2,
-            color_index: 4,
-            font: FontSize::Small,
-            clip: None,
-        });
-        // Thin separator line under the HI SCORES header, mirroring the
-        // dark red rule in the reference screenshot.
-        commands.push(RenderCommand::FillRect {
-            x: CONTROL_AREA_X + 2,
-            y: CONTROL_AREA_Y + 9,
-            width: 60,
-            height: 1,
-            color: 4,
-        });
-
-        // Layout: name column on the left (greenish color 2), score
-        // column on the right (orange-ish color 6).  `JILL1.CFG` carries
-        // 10 slots; render up to the panel's vertical capacity at a
-        // 6-pixel row pitch (the small-font row height).
-        const ROW_HEIGHT: i32 = 6;
-        const MAX_ROWS: usize = 8;
-        for (index, entry) in self.cfg.high_scores().iter().take(MAX_ROWS).enumerate() {
-            let y = CONTROL_AREA_Y + 12 + index as i32 * ROW_HEIGHT;
-            commands.push(RenderCommand::DrawText {
-                text: entry.name().to_string(),
-                x: CONTROL_AREA_X + 2,
-                y,
-                color_index: 2,
-                font: FontSize::Small,
-                clip: None,
-            });
-            commands.push(RenderCommand::DrawText {
-                text: format!("{}", entry.score()),
-                x: CONTROL_AREA_X + 40,
-                y,
-                color_index: 6,
-                font: FontSize::Small,
-                clip: None,
-            });
         }
 
         commands

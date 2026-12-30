@@ -7,7 +7,6 @@
 //! Sprite: tileset 14, tile 13 (12×12 px knife icon), same index used by
 //! `BonusManager` for `KNIVE` in `object_conf.json` (`"14,13"`).
 
-use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
     ActiveInput, BackgroundGrid, DeathKind, InventoryItemPayload, InventoryObject,
     MessageDispatcher, MessagePayload, MessageType, ObjectEntity, Rect, RenderCommand,
@@ -42,8 +41,8 @@ pub struct KnifeEntity {
 impl KnifeEntity {
     /// Builds a knife pickup from a JN object record.
     pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
+        let w = i32::from(item.width());
+        let h = i32::from(item.height());
         Self {
             x: i32::from(item.x()),
             y: i32::from(item.y()),
@@ -89,7 +88,12 @@ impl ObjectEntity for KnifeEntity {
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::Knife)),
         );
-        super::send_hint("YOU FOUND A KNIFE!", dispatcher);
+        super::send_hint(
+            "YOU FOUND A KNIFE!",
+            super::MESSAGE_TICKS,
+            super::HINT_COLOR,
+            dispatcher,
+        );
         self.removed = true;
     }
 

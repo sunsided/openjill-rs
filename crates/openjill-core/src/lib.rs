@@ -74,6 +74,10 @@ pub enum InputCommand {
     /// Toggle playtest invincibility ("god mode"). A port-added cheat, not in
     /// the original game.
     ToggleGodMode,
+    /// Stop or continue the game (`P`).
+    TogglePause,
+    /// Show the instructions inside a level (`F1`).
+    Help,
     /// Confirm a menu choice or finish typing a name (Enter). Text entry accepts
     /// only this: the other confirm keys (Space, Shift) also type characters.
     Confirm,
