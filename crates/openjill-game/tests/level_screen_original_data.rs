@@ -685,3 +685,40 @@ fn blade_breaks_a_wall() {
     );
     assert!(play.state.inventory.contains(&InventoryObject::Blade));
 }
+
+/// Unit under test: torches inside `LevelScreen::tick`.
+///
+/// Preconditions: the player stands on a torch cell of level 3 without god
+/// mode, so its flame hits.
+///
+/// Invariants asserted: within one torch cycle a flame (type 31) burns, costs
+/// at least four health points, and starts a burst of fire (type 37).
+#[test]
+fn torch_flames_burn_the_player() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let (_, jn) = levels
+        .iter()
+        .find(|(file, _)| *file == "3.JN1")
+        .expect("level 3 exists");
+    let torch = cache.dma.get_by_name("WOODTORCH").expect("torch tile");
+    let (x, y) = (0..128)
+        .flat_map(|x| (0..64).map(move |y| (x, y)))
+        .find(|&(x, y)| jn.background().map_code(x, y) == Some(torch.map_code()))
+        .expect("level 3 has torches");
+    // Keep only the player, so nothing else can hurt.
+    let mut jn = jn.clone();
+    let player = first(&jn, 0).clone();
+    jn.set_objects(vec![player]);
+    let target = JnObject::spawned(0, (x * 16) as u16, (y * 16) as u16, 16, 16);
+    let mut play = Playtest::at(&jn, &cache, &target);
+    play.state.invincible = false;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let now = play.tick(&[], 1);
+        seen.extend(now.objects().iter().map(JnObject::object_type));
+    }
+    assert!(seen.contains(&31) && seen.contains(&37), "saw {seen:?}");
+    assert!(play.state.health <= 2, "health {}", play.state.health);
+}

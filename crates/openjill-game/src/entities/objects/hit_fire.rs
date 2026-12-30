@@ -1,60 +1,67 @@
-//! Hit-fire effect entity (JN object type 37).
+//! Burst of fire on a burned player (JN object type 37).
 //!
-//! Rust translation of `HitFireManager` from the Java reference.
-//!
-//! A short-lived visual sprite spawned at the point of impact when a bullet
-//! or weapon strikes a surface or enemy.  The entity plays a fixed-length
-//! animation and then removes itself; it carries no collision logic.
+//! Mirrors `HitFireManager` from the Java reference: a short, harmless
+//! animation that flames and lava start at the player's position.
 
-use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, ObjectEntity, Rect, RenderCommand,
-    RuntimeState,
+    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload, MessageType,
+    ObjectEntity, Rect, RenderCommand, RuntimeState,
 };
 use openjill_data::jn::JnObject;
 
 use crate::asset_cache::AssetCache;
 
-/// Number of ticks the hit-fire effect lives before auto-removal.
+/// JN object type of the burst.
+pub const HIT_FIRE_TYPE: u8 = 37;
+/// SHA tileset with the burst frames.
 ///
-/// Mirrors `HitFireManager.STATE_COUNT_MAX` from the Java reference.
-const HIT_FIRE_LIFETIME: i32 = 8;
+/// REVERSE-ENGINEERED: `HitFireManager.tileSet = 14` in `object_conf.json`.
+const TILESET_INDEX: u8 = 14;
+/// Tiles of the animation, one per tick: the fire shrinks and grows again.
+///
+/// REVERSE-ENGINEERED: `HitFireManager.tile = 28`, `numberTileSet = 5`,
+/// ordered as `HitFireManager.init` does.
+const FRAMES: [u16; 9] = [32, 31, 30, 29, 28, 29, 30, 31, 32];
 
-/// Hit-fire visual effect entity.
+/// Burst entity.
 pub struct HitFireEntity {
-    /// World X position in pixels.
-    x: i32,
-    /// World Y position in pixels.
-    y: i32,
-    /// Bounding box width in pixels.
-    w: i32,
-    /// Bounding box height in pixels.
-    h: i32,
-    /// Remaining lifetime in ticks; entity removes itself when this reaches zero.
-    counter: i32,
-    /// The JN object record this entity was built from, re-emitted by
-    /// [`ObjectEntity::snapshot`] with the live position written back.
+    /// Index into [`FRAMES`]; past the end the burst is over.
+    frame: usize,
+    /// The JN record this entity was built from.
     origin: JnObject,
 }
 
+/// Starts a burst at `player`, the bounding box of the burned player.
+pub fn burn(player: Rect, dispatcher: &mut MessageDispatcher) {
+    dispatcher.send(
+        MessageType::CreateObject,
+        MessagePayload::SpawnAt {
+            object_type: HIT_FIRE_TYPE,
+            x: player.x,
+            y: player.y,
+            xd: 0,
+            yd: 0,
+        },
+    );
+}
+
 impl HitFireEntity {
-    /// Builds a hit-fire entity from a JN object record.
+    /// Builds a burst from a JN record.
     pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
+        Self::from_record(item)
+    }
+
+    /// Builds a burst from a JN record.
+    pub fn from_record(item: &JnObject) -> Self {
         Self {
-            x: i32::from(item.x()),
-            y: i32::from(item.y()),
-            w,
-            h,
-            counter: HIT_FIRE_LIFETIME,
+            frame: usize::try_from(item.counter()).unwrap_or(0),
             origin: item.clone(),
         }
     }
 }
 
 impl ObjectEntity for HitFireEntity {
-    /// Decrements the lifetime counter each tick.
+    /// Advances the animation.
     fn update(
         &mut self,
         _input: &ActiveInput,
@@ -62,42 +69,49 @@ impl ObjectEntity for HitFireEntity {
         _backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
-        if self.counter > 0 {
-            self.counter -= 1;
-        }
+        self.frame += 1;
     }
 
-    /// Sprite rendering deferred pending SHA tileset verification.
+    /// Draws the current frame.
     fn draw(&self) -> Option<RenderCommand> {
-        None
+        Some(RenderCommand::Blit {
+            tileset: TILESET_INDEX,
+            tile: *FRAMES.get(self.frame)?,
+            x: i32::from(self.origin.x()),
+            y: i32::from(self.origin.y()),
+            opaque: false,
+            clip: None,
+        })
     }
 
-    /// Hit-fire effects do not react to player touch.
+    /// The burst is only for show.
     fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {}
 
-    /// Hit-fire effects are not damaged by weapons.
+    /// The burst cannot be killed.
     fn on_kill(&mut self, _damage: i32, _death_kind: DeathKind) {}
 
-    /// Returns the effect's bounding box for culling.
+    /// Returns the sprite rectangle.
     fn bounding_box(&self) -> Rect {
-        Rect::new(self.x, self.y, self.w, self.h)
+        Rect::new(
+            i32::from(self.origin.x()),
+            i32::from(self.origin.y()),
+            i32::from(self.origin.width()),
+            i32::from(self.origin.height()),
+        )
     }
 
-    /// Returns `true` once the animation has finished.
+    /// Returns `true` after the last frame.
     fn should_remove(&self) -> bool {
-        self.counter <= 0
+        self.frame >= FRAMES.len()
     }
 
-    /// Snapshots the live hit-fire for a save game, or `None` once expired.
-    ///
-    /// The fixed lifetime restarts on restore (the effect is transient), so
-    /// only the authored record (position) is persisted.
+    /// Snapshots a running burst for a save game.
     fn snapshot(&self) -> Option<JnObject> {
-        if self.counter <= 0 {
+        if self.should_remove() {
             return None;
         }
         let mut obj = self.origin.clone();
-        obj.set_position(self.x as u16, self.y as u16);
+        obj.set_counter(self.frame as i16);
         Some(obj)
     }
 }

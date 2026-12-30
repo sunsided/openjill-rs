@@ -18,6 +18,7 @@
 use openjill_core::{BackgroundEntity, DeathKind, MessageDispatcher, ObjectEntity, RenderCommand};
 
 use crate::entities::backgrounds::standard::StdBackgroundEntity;
+use crate::entities::objects::hit_fire::burn;
 use openjill_data::dma::DmaFile;
 
 /// Lava cell background entity.
@@ -59,8 +60,11 @@ impl BackgroundEntity for KillLavaBackground {
     fn on_player_touch(
         &mut self,
         player: &mut dyn ObjectEntity,
-        _dispatcher: &mut MessageDispatcher,
+        dispatcher: &mut MessageDispatcher,
     ) {
+        if !player.is_dead() {
+            burn(player.bounding_box(), dispatcher);
+        }
         player.on_kill(1, DeathKind::OtherBackground);
     }
 

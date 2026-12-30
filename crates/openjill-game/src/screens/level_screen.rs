@@ -34,10 +34,12 @@ use crate::asset_cache::AssetCache;
 use crate::entities::objects::blade::BLADE_TYPE;
 use crate::entities::objects::firebird_player::{FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE};
 use crate::entities::objects::firebird_weapon::FIREBIRD_WEAPON_TYPE;
+use crate::entities::objects::flame::{FLAME_H, FLAME_TYPE, FLAME_W};
+use crate::entities::objects::hit_fire::HIT_FIRE_TYPE;
 use crate::entities::objects::player::PLAYER_TYPE;
 use crate::entities::objects::{
-    BeesEntity, BladeEntity, BulletEntity, FirebirdPlayerEntity, FirebirdWeaponEntity,
-    PlayerEntity, ScatterParticleEntity,
+    BeesEntity, BladeEntity, BulletEntity, FirebirdPlayerEntity, FirebirdWeaponEntity, FlameEntity,
+    HitFireEntity, PlayerEntity, ScatterParticleEntity,
 };
 use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::push_typed;
@@ -1128,6 +1130,8 @@ impl LevelScreen {
     /// - `50` ([`BladeEntity`]): blade thrown by the player.
     /// - `0` and `56`: change the player's form instead of adding an object.
     /// - `62` ([`FirebirdWeaponEntity`]): shot of the firebird.
+    /// - `31` ([`FlameEntity`]) from a torch, `37` ([`HitFireEntity`]) on a
+    ///   burned player.
     fn spawn_objects(&mut self) {
         let spawns: Vec<(u8, i32, i32, i32, i32)> = {
             let mut queue = self
@@ -1152,7 +1156,21 @@ impl LevelScreen {
                 t if t == crate::entities::objects::scatter_particle::SCATTER_PARTICLE_TYPE => {
                     Box::new(ScatterParticleEntity::with_velocity(x, y, xd, yd))
                 }
-                _ => Box::new(BulletEntity::with_velocity(
+                FLAME_TYPE => Box::new(FlameEntity::from_record(&JnObject::spawned(
+                    object_type,
+                    x as u16,
+                    y as u16,
+                    FLAME_W,
+                    FLAME_H,
+                ))),
+                HIT_FIRE_TYPE => Box::new(HitFireEntity::from_record(&JnObject::spawned(
+                    object_type,
+                    x as u16,
+                    y as u16,
+                    JILL_SIZE.0,
+                    JILL_SIZE.1,
+                ))),
+                36 => Box::new(BulletEntity::with_velocity(
                     x,
                     y,
                     crate::entities::objects::bullet::KNIFE_W,
@@ -1160,6 +1178,10 @@ impl LevelScreen {
                     xd,
                     yd,
                 )),
+                other => {
+                    eprintln!("openjill-game: cannot spawn objects of type {other}");
+                    continue;
+                }
             };
             self.objects.push(entity);
         }

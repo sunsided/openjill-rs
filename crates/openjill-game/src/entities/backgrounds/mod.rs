@@ -13,6 +13,7 @@ pub mod kill_two;
 pub mod kill_water;
 pub mod spike;
 pub mod standard;
+pub mod wood_torch;
 
 use openjill_core::BackgroundEntity;
 use openjill_data::dma::DmaFile;
@@ -25,6 +26,7 @@ pub use kill_two::Kill2Background;
 pub use kill_water::KillWaterBackground;
 pub use spike::SpikeBackground;
 pub use standard::StdBackgroundEntity;
+pub use wood_torch::WoodTorchBackground;
 
 /// Builds the correct [`BackgroundEntity`] implementation for `map_code`.
 ///
@@ -40,6 +42,7 @@ pub fn make_background_entity(map_code: u16, dma: &DmaFile) -> Box<dyn Backgroun
         "BASETREE" => Box::new(BaseTreeBackground::for_map_code(map_code, dma)),
         "FFLOOR" => Box::new(FFloorBackground::for_map_code(map_code, dma)),
         "FROOF" => Box::new(FroofBackground::for_map_code(map_code, dma)),
+        "WOODTORCH" => Box::new(WoodTorchBackground::for_map_code(map_code, dma)),
         "STALACBR" | "STALAGBR" | "WTHORN" | "WTHORN2" => {
             Box::new(Kill2Background::for_map_code(map_code, dma))
         }

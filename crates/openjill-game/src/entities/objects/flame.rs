@@ -1,7 +1,7 @@
 //! Flame hazard entity (JN object type 31).
 //!
 //! Mirrors `org.jill.game.entities.obj.FlameManager` from the Java reference:
-//! a lethal-on-touch animated flame with a fixed-length frame cycle that
+//! an animated flame that costs four health points, sets the player on fire, and
 //! self-kills once the animation completes (the Java reference's `killMe()`
 //! after `counter >= images.length`).
 //!
@@ -11,11 +11,6 @@
 //! (`images[0] = images[1] = tile 0`, `images[2] = images[3] = tile 1`, ...),
 //! so the animation runs at half the tick rate.  The Rust port preserves the
 //! same counter convention.
-//!
-//! FIXME(epic-6): the `(tileset, tile)` pair is taken from the Java config
-//! verbatim; once the SHA dumper grows a visual / PNG output, confirm tileset
-//! 12 tiles 0..=5 are the expected flame frames against the original
-//! `JILL1.SHA`.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -24,7 +19,22 @@ use openjill_core::{
 };
 use openjill_data::jn::JnObject;
 
+use super::hit_fire::burn;
 use crate::asset_cache::AssetCache;
+
+/// JN object type of the flame.
+pub const FLAME_TYPE: u8 = 31;
+
+/// Width of a flame sprite in pixels.
+pub const FLAME_W: u16 = 16;
+
+/// Height of a flame sprite in pixels.
+pub const FLAME_H: u16 = 32;
+
+/// Health points a touch costs.
+///
+/// REVERSE-ENGINEERED: `FlameManager.killForce = -4` in `object_conf.json`.
+const DAMAGE: i32 = 4;
 
 /// SHA tileset index that owns every flame frame.
 ///
@@ -74,6 +84,10 @@ pub struct FlameEntity {
     /// drained by the level loop via [`ObjectEntity::take_player_kill`] so the
     /// kill can be applied to the player's [`ObjectEntity::on_kill`].
     pending_kill: Option<DeathKind>,
+    /// Last seen player rectangle, where the burst of fire starts.
+    player: Rect,
+    /// `true` once this flame set the player on fire; one burst is enough.
+    burned: bool,
     /// The JN object record this entity was built from, re-emitted by
     /// [`ObjectEntity::snapshot`] with the live position written back.
     origin: JnObject,
@@ -87,6 +101,11 @@ impl FlameEntity {
             TILE_BASE + NUMBER_TILE_SET as u16,
             "FlameEntity NUMBER_TILE_SET",
         );
+        Self::from_record(item)
+    }
+
+    /// Builds a flame from a JN record without checking the tileset.
+    pub fn from_record(item: &JnObject) -> Self {
         let w = i32::from(item.width()).max(BLOCK_SIZE_I);
         let h = i32::from(item.height()).max(BLOCK_SIZE_I);
         Self {
@@ -97,6 +116,8 @@ impl FlameEntity {
             counter: 0,
             removed: false,
             pending_kill: None,
+            player: Rect::new(0, 0, 0, 0),
+            burned: false,
             origin: item.clone(),
         }
     }
@@ -150,20 +171,34 @@ impl ObjectEntity for FlameEntity {
         })
     }
 
-    /// Arms a [`DeathKind::OtherBackground`] kill on the player.  The level
+    /// Arms a [`DeathKind::Enemy`] kill on the player.  The level
     /// loop drains this through [`Self::take_player_kill`] and applies it via
     /// `player.on_kill`, so the player enters its `Die` sub-state and the
     /// `DieRestartLevel` dispatch is left to the player after the die
     /// animation finishes.
-    fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {
+    fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
         if self.removed {
             return;
         }
-        self.pending_kill = Some(DeathKind::OtherBackground);
+        self.pending_kill = Some(DeathKind::Enemy);
+        if !self.burned {
+            self.burned = true;
+            burn(self.player, dispatcher);
+        }
     }
 
     /// Flames are indestructible: weapons leave them untouched.
     fn on_kill(&mut self, _damage: i32, _death_kind: DeathKind) {}
+
+    /// A touch costs [`DAMAGE`] health points.
+    fn touch_damage(&self) -> i32 {
+        DAMAGE
+    }
+
+    /// Remembers where the player is.
+    fn observe_player(&mut self, player_bbox: Rect) {
+        self.player = player_bbox;
+    }
 
     /// Returns the flame's bounding box for collision tests.
     fn bounding_box(&self) -> Rect {
@@ -198,7 +233,7 @@ impl ObjectEntity for FlameEntity {
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAME_COUNT, FlameEntity, NUMBER_TILE_SET, TILE_BASE, TILESET_INDEX};
+    use super::{FRAME_COUNT, FlameEntity, TILE_BASE, TILESET_INDEX};
     use crate::asset_cache::AssetCache;
     use openjill_core::{
         ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessageHandler, MessagePayload,
@@ -237,7 +272,7 @@ mod tests {
     /// Preconditions: a flame is constructed from a synthetic JN object; a
     /// recording handler is subscribed to [`MessageType::DieRestartLevel`].
     ///
-    /// Invariants asserted: `on_touch` arms a [`DeathKind::OtherBackground`]
+    /// Invariants asserted: `on_touch` arms a [`DeathKind::Enemy`]
     /// kill on the flame (drained via `take_player_kill`) but does **not**
     /// dispatch `DieRestartLevel` directly; the level loop is responsible for
     /// applying the kill to the player whose `Die` sub-state then drives
@@ -262,7 +297,7 @@ mod tests {
             buffer.lock().unwrap().is_empty(),
             "on_touch must not dispatch DieRestartLevel directly"
         );
-        assert_eq!(flame.take_player_kill(), Some(DeathKind::OtherBackground));
+        assert_eq!(flame.take_player_kill(), Some(DeathKind::Enemy));
         assert_eq!(
             flame.take_player_kill(),
             None,
@@ -335,6 +370,5 @@ mod tests {
             flame.draw().is_none(),
             "removed flame must stop emitting blits"
         );
-        let _ = NUMBER_TILE_SET; // keep the import live in case future tests add bounds checks.
     }
 }
