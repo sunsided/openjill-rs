@@ -23,6 +23,9 @@ pub enum MessageType {
     InventoryPoint,
     /// Text for the status bar overlay.
     StatusBarText,
+    /// Open the text box with a VCL text; the payload is its position among the
+    /// non-empty texts.
+    MessageBox,
     /// Generic object event.
     Object,
     /// Create a new object in the active scene.

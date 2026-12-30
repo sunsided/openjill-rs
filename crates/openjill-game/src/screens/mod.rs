@@ -7,6 +7,7 @@ pub mod intro_screens;
 pub mod jn_object_layer;
 pub mod level_screen;
 pub mod start_menu;
+pub mod text_box;
 
 /// Appends the printable ASCII characters of `typed` to `name`, up to `max`
 /// characters.

@@ -3,7 +3,8 @@
 //! Mirrors `org.jill.game.entities.obj.AppleManager` from the Java reference:
 //! when the player overlaps the apple it awards points and restores one health
 //! segment (`point = 12`, `life = 1` in `object_conf.json`), then flags itself
-//! for removal.  It is *not* an inventory item.
+//! for removal.  It is *not* an inventory item.  A hint apple (`state != 0`)
+//! opens a text box instead.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -18,6 +19,16 @@ use crate::asset_cache::AssetCache;
 const APPLE_POINTS: i32 = 12;
 /// Health segments restored (`AppleManager.life = 1`).
 const APPLE_LIFE: i32 = 1;
+
+/// Added to the state of a hint apple to get the position of its text.
+///
+/// REVERSE-ENGINEERED: `AppleManager.boxMsgOffset` in `object_conf.json`.
+const HINT_OFFSET: i32 = -2;
+
+/// Bits of the text position that count.
+///
+/// REVERSE-ENGINEERED: `AppleManager.boxMsgMask` in `object_conf.json`.
+const HINT_MASK: i32 = 15;
 
 /// SHA tileset index for apple sprites.
 ///
@@ -107,8 +118,18 @@ impl ObjectEntity for AppleEntity {
 
     /// Awards points, restores one health segment, and flags the apple for
     /// removal (Java `AppleManager.msgTouch`: `INVENTORY_POINT` + `INVENTORY_LIFE`).
+    /// A hint apple only shows its text.
     fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
         if self.removed {
+            return;
+        }
+        self.removed = true;
+        let state = i32::from(self.origin.state());
+        if state != 0 {
+            dispatcher.send(
+                MessageType::MessageBox,
+                MessagePayload::Count((state + HINT_OFFSET) & HINT_MASK),
+            );
             return;
         }
         dispatcher.send(
@@ -119,7 +140,6 @@ impl ObjectEntity for AppleEntity {
             MessageType::InventoryLife,
             MessagePayload::Count(APPLE_LIFE),
         );
-        self.removed = true;
     }
 
     /// Apples are not damaged by weapons; this remains a no-op.

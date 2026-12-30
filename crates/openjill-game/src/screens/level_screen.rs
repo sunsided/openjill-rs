@@ -29,6 +29,7 @@ use openjill_core::{
 };
 use openjill_data::dma::DmaFile;
 use openjill_data::jn::{JnFile, JnObject, JnReadError};
+use openjill_data::vcl::VclTextEntry;
 
 use crate::asset_cache::AssetCache;
 use crate::entities::objects::blade::BLADE_TYPE;
@@ -45,6 +46,7 @@ use crate::entities::objects::{
 use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::jn_object_layer::render_jn_text_layer;
 use crate::screens::push_typed;
+use crate::screens::text_box::TextBox;
 use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
 
 /// Embedded `level_messagebox_vga.json` layout resource from the Java reference port.
@@ -361,6 +363,8 @@ enum StatusUpdate {
     Item(InventoryObject, bool),
     /// Status-bar text replacement from a `StatusBarText` message payload.
     Text(String),
+    /// Position of the VCL text a `MessageBox` message opens.
+    MessageBox(i32),
 }
 
 /// Shared queue of status updates collected from the dispatcher subscribers.
@@ -616,6 +620,10 @@ pub struct LevelScreen {
     /// the Escape "really quit?" confirmation - or `None` when no menu is open.
     /// While `Some`, the world is frozen.
     control_menu: Option<ControlMenu>,
+    /// Texts from the VCL file for [`Self::text_box`].
+    texts: Vec<VclTextEntry>,
+    /// Open hint text; the world is frozen while it is `Some`.
+    text_box: Option<TextBox>,
     /// Whether any menu-navigation key was held last tick, debouncing the
     /// slot-picker so one key press moves / confirms exactly once.
     menu_nav_was_active: bool,
@@ -713,6 +721,7 @@ impl LevelScreen {
                 MessageType::InventoryLife,
                 MessageType::InventoryItem,
                 MessageType::StatusBarText,
+                MessageType::MessageBox,
             ] {
                 target.subscribe(
                     msg_type,
@@ -788,6 +797,8 @@ impl LevelScreen {
             restore_key_was_down: false,
             pause_key_was_down: false,
             control_menu: None,
+            texts: cache.vcl.text_entries().to_vec(),
+            text_box: None,
             menu_nav_was_active: false,
             suppress_input_until_release: false,
             save_slot_names: Vec::new(),
@@ -1463,6 +1474,12 @@ impl LevelScreen {
                     self.status_text = Some(text);
                     self.status_text_ticks = LEVEL_MESSAGE_TICKS;
                 }
+                StatusUpdate::MessageBox(id) => {
+                    self.text_box = usize::try_from(id)
+                        .ok()
+                        .and_then(|id| self.texts.get(id))
+                        .map(|entry| TextBox::new(entry.text()));
+                }
             }
         }
     }
@@ -1903,14 +1920,18 @@ impl ScreenHandler for LevelScreen {
         // rising edge (only when no menu and no level-change box are already
         // up). While the overlay is open, drive it instead; the world stays
         // frozen below.
-        let menu_was_open = self.control_menu.is_some();
+        let menu_was_open = self.control_menu.is_some() || self.text_box.is_some();
         let mut menu_transition: Option<ScreenTransition> = None;
         let save_down = input.contains(&InputCommand::Save);
         let restore_down = input.contains(&InputCommand::Restore);
         // Q asks before leaving, like Escape; it quits only from the title menu.
         let pause_down =
             input.contains(&InputCommand::Pause) || input.contains(&InputCommand::Quit);
-        if self.control_menu.is_none() && self.pending.is_none() {
+        if let Some(text_box) = &mut self.text_box {
+            if text_box.update(input) {
+                self.text_box = None;
+            }
+        } else if self.control_menu.is_none() && self.pending.is_none() {
             // A game saved mid-death would only ever restore into that death.
             if save_down && !self.save_key_was_down && !self.player_is_dying() {
                 self.open_control_menu(ControlMenuKind::Save);
@@ -2035,6 +2056,9 @@ impl ScreenHandler for LevelScreen {
         }
         if let Some(menu) = &self.control_menu {
             commands.extend(render_control_menu(menu, &self.save_slot_names));
+        }
+        if let Some(text_box) = &self.text_box {
+            commands.extend(text_box.render());
         }
 
         self.drain_entity_dispatcher();
@@ -2189,6 +2213,7 @@ impl MessageHandler for StatusInboxHandler {
             (MessageType::StatusBarText, MessagePayload::Text(text)) => {
                 StatusUpdate::Text(text.clone())
             }
+            (MessageType::MessageBox, MessagePayload::Count(id)) => StatusUpdate::MessageBox(*id),
             _ => return,
         };
         if let Ok(mut queue) = self.inbox.lock() {

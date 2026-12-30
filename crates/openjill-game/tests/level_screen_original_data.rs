@@ -460,6 +460,9 @@ fn every_touch_trigger_opens_its_wall_or_door_once() {
                     target.object_type()
                 );
                 let mut play = Playtest::at(jn, &cache, trigger);
+                // A hint apple lies on one trigger; Confirm closes its text.
+                play.tick(&[], 2);
+                play.tick(&[InputCommand::Confirm], 1);
                 let opened = code_at(&play.tick(&[], 2), target);
                 assert_ne!(opened, code_at(jn, target), "{case}: nothing moved");
                 assert_eq!(
@@ -766,4 +769,49 @@ fn every_level_text_is_drawn() {
         }
     }
     assert!(seen > 40, "only {seen} texts found");
+}
+
+/// Unit under test: hint apples (type 1 with a state) inside
+/// `LevelScreen::tick`.
+///
+/// Preconditions: the player is placed on the apple.
+///
+/// Invariants asserted: every hint apple opens a text box with the title of its
+/// VCL text, gives no points, and freezes the world until a key closes it.
+#[test]
+fn every_hint_apple_opens_its_text() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut seen = 0;
+    for (file, jn) in &levels {
+        for apple in jn.objects() {
+            if apple.object_type() != 1 || apple.state() == 0 {
+                continue;
+            }
+            seen += 1;
+            let id = usize::try_from((apple.state() - 2) & 15).expect("masked");
+            let text = cache.vcl.text_entries()[id].text();
+            let title = text.lines().next().expect("title").trim_start_matches('1');
+
+            let mut play = Playtest::at(jn, &cache, apple);
+            let shows_hint = |play: &mut Playtest, keys: &[InputCommand]| {
+                let input = keys.iter().copied().collect::<ActiveInput>();
+                let result = play.screen.tick(&input, &mut play.state);
+                result.commands.iter().any(
+                    |command| matches!(command, RenderCommand::DrawText { text, .. } if text == title),
+                )
+            };
+            assert!(
+                (0..4).any(|_| shows_hint(&mut play, &[])),
+                "{file}: no {title:?} at {}, {}",
+                apple.x(),
+                apple.y()
+            );
+            assert_eq!(play.state.score, 0);
+            assert!(shows_hint(&mut play, &[]));
+            assert!(!shows_hint(&mut play, &[InputCommand::Confirm]));
+        }
+    }
+    assert_eq!(seen, 9);
 }
