@@ -204,7 +204,6 @@ tasks:
 
   binary:fetch:
     desc: Download Jill of the Jungle ZIP and unpack it into data/original
-    deps: [data:clean]
     requires:
       vars: [ZIP_LINK, ZIP_PASS]
     preconditions:
@@ -212,18 +211,19 @@ tasks:
         msg: "7z not found in PATH. Install p7zip-full (e.g. apt install p7zip-full)."
     vars:
       DEST_DIR: data/original
-      ZIP_FILE: data/jill-of-the-jungle.zip
     cmds:
-      - mkdir -p {{.DEST_DIR}} data
-      - curl -fL --retry 3 -o {{.ZIP_FILE}} "$ZIP_LINK"
+      # Unpack next to the target first: a failed download or a wrong password
+      # must not cost the data that is already there.
       - |
-        tmp=$(mktemp -d)
-        7z x -y -p"$ZIP_PASS" -o"$tmp" {{.ZIP_FILE}}
-        inner=$(find "$tmp" -mindepth 1 -maxdepth 1)
-        if [ "$(echo "$inner" | wc -l)" -eq 1 ] && [ -d "$inner" ]; then
-          cp -a "$inner"/. {{.DEST_DIR}}/
-        else
-          cp -a "$tmp"/. {{.DEST_DIR}}/
+        set -e
+        mkdir -p data
+        tmp=$(mktemp -d data/fetch.XXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fL --retry 3 -o "$tmp/jill.zip" "$ZIP_LINK"
+        7z x -y -p"$ZIP_PASS" -o"$tmp/out" "$tmp/jill.zip"
+        inner=$(find "$tmp/out" -mindepth 1 -maxdepth 1)
+        if [ "$(echo "$inner" | wc -l)" -ne 1 ] || [ ! -d "$inner" ]; then
+          inner="$tmp/out"
         fi
-        rm -rf "$tmp"
-      - rm -f {{.ZIP_FILE}}
+        rm -rf {{.DEST_DIR}}
+        mv "$inner" {{.DEST_DIR}}

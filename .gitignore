@@ -25,6 +25,7 @@
 /sha-file-edit/target/
 /target/
 /data/original/
+/data/fetch.*/
 /data/extracted/
 /data/**/*.zip
 /target
