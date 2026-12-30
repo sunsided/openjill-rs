@@ -10,6 +10,7 @@
 
 use crate::screens::intro_background::render_intro_background;
 use crate::screens::jn_object_layer::render_jn_object_layer;
+use crate::status_bar::message_bar_commands;
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::layout::{CONTROL_AREA_X, CONTROL_AREA_Y, INVENTORY_AREA_X, INVENTORY_AREA_Y};
 use openjill_core::runtime::RuntimeState;
@@ -191,6 +192,8 @@ pub struct StartMenuScreen {
     /// the full set (rather than a single "any key" flag) lets an independent
     /// key still register while another is held.
     prev_input: ActiveInput,
+    /// Notice drawn in the message bar until the next key press.
+    status: Option<String>,
 }
 
 impl StartMenuScreen {
@@ -220,6 +223,7 @@ impl StartMenuScreen {
             portrait_tiles,
             load_cursor: 0,
             prev_input: ActiveInput::new(),
+            status: None,
         }
     }
 }
@@ -235,6 +239,11 @@ impl ScreenHandler for StartMenuScreen {
             transition,
             sound_events: Vec::new(),
         }
+    }
+
+    /// Shows `text` in the message bar until the next key press.
+    fn show_status(&mut self, text: &str) {
+        self.status = Some(text.to_string());
     }
 }
 
@@ -255,6 +264,7 @@ impl StartMenuScreen {
             return None;
         }
         let input = &pressed;
+        self.status = None;
 
         // Any newly pressed key dismisses the info-box overlay.
         if self.overlay == Overlay::InfoBox {
@@ -279,7 +289,7 @@ impl StartMenuScreen {
         // Load-game overlay: navigate the save slots and confirm to load.
         if self.overlay == Overlay::LoadGame {
             let slot_count = self.cfg.save_slots().len().max(1);
-            if input.contains(&InputCommand::Jump) {
+            if input.contains(&InputCommand::Jump) || input.contains(&InputCommand::Confirm) {
                 let slot = self.load_cursor;
                 self.overlay = Overlay::None;
                 return Some(ScreenTransition::PerformLoad { slot });
@@ -312,13 +322,13 @@ impl StartMenuScreen {
             return None;
         }
 
-        // Confirm selection: Jump (Space / Shift) only. Ctrl/Alt (ThrowItem) must
+        // Confirm selection: Enter or Jump (Space / Shift). Ctrl/Alt (ThrowItem) must
         // NOT confirm here: Ctrl is the modifier for the Ctrl+E / Ctrl+P
         // title-screen cheats, and a bare Ctrl press lands one tick before the
         // chord forms, so treating it as confirm would select "play" before the
         // editor / intro chord could ever register. (In-game ThrowItem still
         // throws the knife - that path is unaffected.)
-        if input.contains(&InputCommand::Jump) {
+        if input.contains(&InputCommand::Jump) || input.contains(&InputCommand::Confirm) {
             return self.apply_value(layout.items[self.selected].value);
         }
 
@@ -383,6 +393,9 @@ impl StartMenuScreen {
             Overlay::InfoBox => commands.extend(self.render_info_box()),
             Overlay::LoadGame => commands.extend(self.render_load_game()),
             Overlay::None => {}
+        }
+        if let Some(text) = &self.status {
+            commands.extend(message_bar_commands(text));
         }
         commands
     }

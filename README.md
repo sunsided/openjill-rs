@@ -92,9 +92,10 @@ Opens the game window. (With the project [Taskfile](https://taskfile.dev),
 | Key(s)                 | Action                              |
 |------------------------|-------------------------------------|
 | Left / Right arrows    | Move                                |
-| Up arrow               | Climb / look up                     |
-| Down arrow             | Duck                                |
+| Up arrow               | Climb / look up; lift up, switch off |
+| Down arrow             | Duck; lift down, switch on          |
 | Space / Shift          | Jump                                |
+| Enter                  | Confirm a menu choice or a typed name |
 | Ctrl / Alt             | Throw knife                         |
 | Tab / Backspace        | Next / previous inventory item      |
 | Escape                 | In a level: open the "really quit?" confirmation. In a menu: dismiss it, or quit from the title menu. |
@@ -102,7 +103,7 @@ Opens the game window. (With the project [Taskfile](https://taskfile.dev),
 | `N`                    | Toggle sound on / off               |
 | `T`                    | Toggle turtle (slow-motion) mode    |
 | `G`                    | Toggle invincibility ("god mode", a playtest cheat) |
-| `Q`                    | Quit                                |
+| `Q`                    | Quit (asks first inside a level)    |
 
 ## Title-screen cheats
 
@@ -127,12 +128,15 @@ It currently opens on a blank board with these controls:
 | `K`             | Pick the tile under the cursor          |
 | `H`             | Flood-fill the cursor row               |
 | `Z` / `N`       | Clear to a new blank board              |
-| `S` / `L`       | Save / load a board (type a file name, Space confirms, Escape cancels) |
+| `S` / `L`       | Save / load a board (type a file name, Enter or Space confirms, Escape cancels) |
 | `O`             | Enter object mode (Escape leaves it)    |
 | Escape          | Return to the title menu                |
 
+`Z`, `N`, `L`, and Escape ask before they drop unsaved changes: `Y` drops them,
+Escape goes back to the board.
+
 In **object mode** the cursor + arrows move over the object layer: `A` adds an
-object (type its name, Space confirms), `D` deletes the object under the cursor,
+object (type its name, Enter or Space confirms), `D` deletes the object under the cursor,
 `K` selects it, `M` moves the selected object to the cursor, `P` pastes a copy
 of it at the cursor.
 
@@ -141,6 +145,9 @@ data). A few original editor commands (field-level object modify, load tile by
 name) are still in progress - see issue #210.
 
 ## Saving and high scores
+
+When you save or enter a high score, type a name and press Enter. Shift and
+Space type normally there.
 
 Saves, high scores, and the working config are written to a per-user, writable
 directory (the original data directory stays read-only). The location resolves
@@ -153,6 +160,9 @@ as:
 
 with a per-episode subdirectory underneath.
 
+If the working config (`JILL1.CFG`) is damaged, the game keeps it as
+`JILL1.CFG.bad` and starts with a fresh one.
+
 ## Audio
 
 Sound effects are decoded from the original `*.VCL` data (8-bit PCM) and played
@@ -162,6 +172,9 @@ game runs silently. Background music (`*.DDT`) is not played; see below.
 ## Known limitations
 
 - **Episodes 2 and 3** are not yet supported (episode 1 only).
+- **Object types 11, 19, 44, 59, 60, and 66** (50 objects in levels 2, 4, 6,
+  and 9) do nothing yet. The Java OpenJill engine does not implement them
+  either, so they need reverse-engineering of the original executable.
 - **Background music** (`*.DDT`, Adlib / OPL2) is not played - a future epic.
 - The **sound-effect-to-event mapping** is only partial: the player cues
   (jump, fire, hurt, die) are mapped; the rest await reverse-engineering of the

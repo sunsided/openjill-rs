@@ -134,15 +134,36 @@ Findings are grouped by area, not chronology, and link back to the
 - **Resolution**: the orchestrator now stores a `level_entry_state:
   Option<RuntimeState>` snapshot the moment a `Level` transition succeeds
   (i.e. when the player first enters the level). On `RestartLevel` it restores
-  `state.health` and `state.inventory` to the snapshot values and decrements
-  `state.lives` by 1. `state.score` is intentionally NOT restored: Jill of the
-  Jungle retains score across deaths.
+  `state.health`, `state.inventory`, and `state.score` to the snapshot values
+  and decrements `state.lives` by 1. The score is restored because the Java
+  reference does so (`loadRestartLevel`); earlier versions of the port kept it.
 - **Applies to**: any future state that should reset on death but not on level
   exit (e.g. a rage-meter, a per-level power-up). Anything that should be
   preserved beyond a death belongs in `RuntimeState`; anything that should
   reset belongs in the snapshot-restore path.
 - **Reference**: bug found during episode-1 playthrough verification; fixed
   after PR #95.
+
+### Saving a game erased water, lava, spikes, and trees
+
+- **Symptom**: after a restore, hazard and one-way-floor cells were open air
+  (182 cells in `1.JN1`); the world map also lost them on every level visit.
+- **Root cause**: `BackgroundEntity::dma_map_code` defaults to `None`, which the
+  snapshot writes as code 0, and only `StdBackgroundEntity` overrode it.
+- **Resolution**: every background entity returns its map code.
+- **Applies to**: any new `BackgroundEntity`; the test
+  `snapshot_keeps_every_background_cell` covers all original levels.
+
+### Checkpoint numbers are not file names
+
+- **Finding**: a checkpoint's `counter` is the level number, and its JN string
+  names the file. One file can hold several levels (`3.jn1` holds 3 and 20), so
+  the player must be placed at the checkpoint of the entered level.
+- **Resolution**: `CheckPointEntity` reads the string, and
+  `place_player_at_checkpoint` moves the player on level entry.
+- **Deviation**: the Java reference deletes a switch once it moved a wall. The
+  port keeps the switch, so walls can be moved back. In-level save-point
+  checkpoints (`state == 1`) only mark a start in the port.
 
 ---
 

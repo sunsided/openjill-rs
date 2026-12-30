@@ -1,25 +1,24 @@
 //! Level screen handler backed by a `<level_number>.JN1` level file
 //! (`1.JN1`, `2.JN1`, ..., `50.JN1` on disk for episode 1).
 //!
-//! Renders the level background identically to [`MapScreen`](super::map_screen)
-//! and listens on the shared [`MessageDispatcher`] for the three level
-//! transition messages
+//! Draws and ticks the background cells and the entities built from the level's
+//! JN object list, and listens on the shared [`MessageDispatcher`] for the three
+//! level transition messages
 //! (`CheckpointChangeLevel`, `CheckpointChangeLevelPrevious`,
 //! `DieRestartLevel`).  When a transition message arrives the screen displays
 //! the level message box for [`LEVEL_MESSAGE_TICKS`] ticks and then surfaces the
 //! resulting [`ScreenTransition`] to the orchestrator.
 //!
-//! Entity objects from the level's JN object list are loaded but do not tick;
-//! gameplay behavior is deferred to epic 6.  The checkpoint object (an object
-//! whose `counter` equals the level number) seeds the initial viewport offset,
-//! matching the Java reference's `findCheckPoint` behavior.
+//! The checkpoint object (an object whose `counter` equals the level number)
+//! seeds the initial viewport offset, and [`place_player_at_checkpoint`] puts
+//! the player there when a level is entered from the map.
 
 use std::sync::{Arc, LazyLock, Mutex};
 
 use openjill_core::layout::{
     BLOCK_SIZE_I, GAME_AREA_H, GAME_AREA_W, GAME_AREA_X, GAME_AREA_Y, INVENTORY_AREA_H,
-    INVENTORY_AREA_W, INVENTORY_AREA_X, INVENTORY_AREA_Y, LEVEL_MESSAGE_TICKS, MESSAGE_BAR_H,
-    MESSAGE_BAR_Y, SCREEN_WIDTH, X_UPDATE_BORDER, Y_UPDATE_BORDER,
+    INVENTORY_AREA_W, INVENTORY_AREA_X, INVENTORY_AREA_Y, LEVEL_MESSAGE_TICKS, X_UPDATE_BORDER,
+    Y_UPDATE_BORDER,
 };
 use openjill_core::runtime::RuntimeState;
 use openjill_core::{
@@ -32,11 +31,10 @@ use openjill_data::dma::DmaFile;
 use openjill_data::jn::{JnFile, JnObject, JnReadError};
 
 use crate::asset_cache::AssetCache;
-use crate::entities::backgrounds::standard::StdBackgroundEntity;
 use crate::entities::objects::{BeesEntity, BulletEntity, ScatterParticleEntity};
 use crate::entities::{make_background_entity, make_object_entity};
-use crate::screens::map_screen::render_map_background;
-use crate::status_bar::GAME_AREA_CLIP;
+use crate::screens::push_typed;
+use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
 
 /// Embedded `level_messagebox_vga.json` layout resource from the Java reference port.
 const LEVEL_MESSAGEBOX_JSON: &str = include_str!("../../resources/level_messagebox_vga.json");
@@ -77,8 +75,8 @@ enum ControlMenuKind {
 /// "really quit?" exit confirmation).
 ///
 /// While present the world is frozen (like the level-change message box) and
-/// the player navigates with up/down, confirms with the throw/jump key, and
-/// cancels with Escape.  Confirming a SAVE slot enters a name-entry phase
+/// the player navigates with up/down, confirms with the Enter/throw/jump key,
+/// and cancels with Escape.  Confirming a SAVE slot enters a name-entry phase
 /// ([`ControlMenu::name`] becomes `Some`).  For [`ControlMenuKind::Exit`] the
 /// cursor selects `0` = yes (quit to the start menu) or `1` = no (resume).
 #[derive(Clone, Debug)]
@@ -308,32 +306,6 @@ const INVENTORY_AREA_CLIP: ClipRect = ClipRect {
     height: INVENTORY_AREA_H,
 };
 
-/// EGA color index used by the in-game status-bar text overlay.
-///
-/// Matches the bright EGA index the level message-box uses for non-title
-/// text; the renderer expands it to the bright variant before drawing.
-const STATUS_BAR_TEXT_COLOR: u8 = 4;
-
-/// Status-bar text X offset inside the message bar in framebuffer pixels.
-///
-/// Two-pixel left margin from the framebuffer origin.  The original
-/// `status_bar_vga.json` `messageBar` entry covers the full screen width
-/// (`x = 0`, `width = 320`) without specifying a text inset, so the value
-/// is a port-side convention picked to match the small 6 × 6 SHA font's
-/// visual padding inside the 12 px bar; later episodes can override it if
-/// the reference layout grows a dedicated key.
-const STATUS_BAR_TEXT_X: i32 = 2;
-
-/// Status-bar text Y offset (relative to [`MESSAGE_BAR_Y`]) in framebuffer
-/// pixels.
-///
-/// Three-pixel top margin centring the 6 px small font inside the
-/// `MESSAGE_BAR_H = 12` band declared by `status_bar_vga.json`'s
-/// `messageBar` entry.  The reference JSON does not pin the text origin
-/// either, so this is a port-side convention matching the visual centring
-/// the original DOS executable produces.
-const STATUS_BAR_TEXT_Y_OFFSET: i32 = 3;
-
 /// Returns the inventory item tileset / tile pair for an [`InventoryObject`]
 /// variant, or `None` when the item has no inventory icon.
 ///
@@ -489,30 +461,31 @@ impl MessageHandler for SoundHandler {
     }
 }
 
-/// Shared queue of `(cell_x, cell_y)` background-clear requests dispatched
+/// Shared queue of `(cell_x, cell_y, map_code)` background changes dispatched
 /// during one tick.
 ///
-/// Populated by [`BackgroundClearHandler`] and drained each tick by
-/// [`LevelScreen::apply_background_clears`], which replaces the named cells
-/// with transparent passable entries so a door that just opened no longer
-/// blocks the player physically.
-type BackgroundClearInbox = Arc<Mutex<Vec<(i32, i32)>>>;
+/// Populated by [`BackgroundChangeHandler`] and drained each tick by
+/// [`LevelScreen::apply_background_changes`].
+type BackgroundChangeInbox = Arc<Mutex<Vec<(i32, i32, u16)>>>;
 
-/// Dispatcher handler that records arriving `Background` clear requests.
-struct BackgroundClearHandler {
+/// Dispatcher handler that records arriving `Background` changes.
+struct BackgroundChangeHandler {
     /// Shared inbox the level screen drains every tick.
-    inbox: BackgroundClearInbox,
+    inbox: BackgroundChangeInbox,
 }
 
-impl MessageHandler for BackgroundClearHandler {
-    /// Extracts `ClearBackground { cell_x, cell_y }` from a `Background`
-    /// payload and appends the pair to the inbox.  Other payload variants are
-    /// silently ignored.
+impl MessageHandler for BackgroundChangeHandler {
+    /// Appends a `SetBackground` payload to the inbox.  Other payload variants
+    /// are silently ignored.
     fn handle(&mut self, _msg_type: MessageType, payload: &MessagePayload) {
-        if let MessagePayload::ClearBackground { cell_x, cell_y } = payload
+        if let MessagePayload::SetBackground {
+            cell_x,
+            cell_y,
+            map_code,
+        } = payload
             && let Ok(mut queue) = self.inbox.lock()
         {
-            queue.push((*cell_x, *cell_y));
+            queue.push((*cell_x, *cell_y, *map_code));
         }
     }
 }
@@ -522,7 +495,7 @@ impl MessageHandler for BackgroundClearHandler {
 /// Owns a parsed level JN file plus the raw bytes for restart-level
 /// round-trips, the parsed `JILL.DMA` lookup, the current level number, and
 /// the viewport offset seeded from the checkpoint object.  Listens for
-/// transition messages via the shared [`Inbox`] and displays the level
+/// transition messages via the shared `Inbox` and displays the level
 /// message-box overlay during the countdown before surfacing the resulting
 /// [`ScreenTransition`].
 pub struct LevelScreen {
@@ -531,7 +504,7 @@ pub struct LevelScreen {
     /// Raw level bytes preserved verbatim for
     /// [`ScreenHandler::level_jn_bytes`] round-trips.
     jn_bytes: Vec<u8>,
-    /// Parsed `JILL.DMA` for background map-code to tileset/tile resolution.
+    /// Parsed `JILL.DMA`, used to build background cells that change in play.
     dma: DmaFile,
     /// Current level number; used to look up the checkpoint object and the
     /// per-level message text from `level_messagebox_vga.json`.
@@ -563,8 +536,7 @@ pub struct LevelScreen {
     /// Iterated each tick for visible cells: cells that overlap the player
     /// receive `on_player_touch`; cells that opt into per-tick updates via
     /// `BackgroundEntity::needs_update` advance their state; every visible
-    /// cell contributes its `BackgroundEntity::draw` command on top of the
-    /// JN-driven base layer.
+    /// cell contributes its `BackgroundEntity::draw` command.
     backgrounds: BackgroundGrid,
     /// Local message dispatcher passed into per-tick entity callbacks.
     ///
@@ -657,13 +629,11 @@ pub struct LevelScreen {
     /// Shared queue of [`SoundEvent`]s dispatched via `PlaySound` during the
     /// current tick, drained into the tick's [`TickResult::sound_events`].
     sound_inbox: SoundInbox,
-    /// Shared queue of `(cell_x, cell_y)` background-clear requests dispatched
-    /// by door entities when they open.
+    /// Shared queue of background cell changes dispatched by doors, toggle
+    /// walls, and lifts.
     ///
-    /// Drained each tick by [`Self::apply_background_clears`] which replaces
-    /// the named cells with transparent passable entries so the opened doorway
-    /// no longer blocks the player.
-    background_clear_inbox: BackgroundClearInbox,
+    /// Drained each tick by [`Self::apply_background_changes`].
+    background_change_inbox: BackgroundChangeInbox,
 }
 
 impl LevelScreen {
@@ -673,8 +643,8 @@ impl LevelScreen {
     ///
     /// `cache` supplies the parsed `JILL.DMA` plus shared SHA tileset data
     /// used by the object and background entity factories.  The cache's DMA
-    /// is cloned into the screen for the legacy `render_map_background` path
-    /// so the screen can render without further cache access.
+    /// is cloned into the screen so background cells can change during play
+    /// without further cache access.
     ///
     /// `sky_color` is the VGA palette index used to fill the game area before
     /// any background tile blits each tick.  Callers loading an episode 1
@@ -687,87 +657,45 @@ impl LevelScreen {
         dispatcher: &mut MessageDispatcher,
         sky_color: u8,
     ) -> Self {
-        let inbox: Inbox = Arc::new(Mutex::new(Vec::new()));
-        dispatcher.subscribe(
-            MessageType::CheckpointChangeLevel,
-            Box::new(InboxHandler {
-                inbox: Arc::clone(&inbox),
-            }),
-        );
-        dispatcher.subscribe(
-            MessageType::CheckpointChangeLevelPrevious,
-            Box::new(InboxHandler {
-                inbox: Arc::clone(&inbox),
-            }),
-        );
-        dispatcher.subscribe(
-            MessageType::DieRestartLevel,
-            Box::new(InboxHandler {
-                inbox: Arc::clone(&inbox),
-            }),
-        );
-
-        let status_inbox: StatusInbox = Arc::new(Mutex::new(Vec::new()));
-        dispatcher.subscribe(
-            MessageType::InventoryPoint,
-            Box::new(StatusInboxHandler {
-                inbox: Arc::clone(&status_inbox),
-            }),
-        );
-        dispatcher.subscribe(
-            MessageType::InventoryLife,
-            Box::new(StatusInboxHandler {
-                inbox: Arc::clone(&status_inbox),
-            }),
-        );
-        dispatcher.subscribe(
-            MessageType::InventoryItem,
-            Box::new(StatusInboxHandler {
-                inbox: Arc::clone(&status_inbox),
-            }),
-        );
-        dispatcher.subscribe(
-            MessageType::StatusBarText,
-            Box::new(StatusInboxHandler {
-                inbox: Arc::clone(&status_inbox),
-            }),
-        );
-
         let (viewport_x, viewport_y) = checkpoint_viewport(&jn, level_number);
         let objects = build_object_entities(&jn, cache);
         let backgrounds = build_background_grid(&jn, cache);
         let dma = cache.dma.clone();
 
-        // Mirror the inbox subscriptions on the local `entity_dispatcher` so
+        // Subscribe the inboxes on the local `entity_dispatcher` too, so
         // messages dispatched by per-object `on_touch` / `update` callbacks
         // reach the same status and transition queues the orchestrator-side
         // dispatcher already routes to.  The handlers share the underlying
         // `Arc` inboxes so both dispatchers append into the same queue.
+        let inbox: Inbox = Arc::new(Mutex::new(Vec::new()));
+        let status_inbox: StatusInbox = Arc::new(Mutex::new(Vec::new()));
         let mut entity_dispatcher = MessageDispatcher::new();
-        for msg_type in [
-            MessageType::CheckpointChangeLevel,
-            MessageType::CheckpointChangeLevelPrevious,
-            MessageType::DieRestartLevel,
-        ] {
-            entity_dispatcher.subscribe(
-                msg_type,
-                Box::new(InboxHandler {
-                    inbox: Arc::clone(&inbox),
-                }),
-            );
-        }
-        for msg_type in [
-            MessageType::InventoryPoint,
-            MessageType::InventoryLife,
-            MessageType::InventoryItem,
-            MessageType::StatusBarText,
-        ] {
-            entity_dispatcher.subscribe(
-                msg_type,
-                Box::new(StatusInboxHandler {
-                    inbox: Arc::clone(&status_inbox),
-                }),
-            );
+        for target in [dispatcher, &mut entity_dispatcher] {
+            for msg_type in [
+                MessageType::CheckpointChangeLevel,
+                MessageType::CheckpointChangeLevelPrevious,
+                MessageType::DieRestartLevel,
+            ] {
+                target.subscribe(
+                    msg_type,
+                    Box::new(InboxHandler {
+                        inbox: Arc::clone(&inbox),
+                    }),
+                );
+            }
+            for msg_type in [
+                MessageType::InventoryPoint,
+                MessageType::InventoryLife,
+                MessageType::InventoryItem,
+                MessageType::StatusBarText,
+            ] {
+                target.subscribe(
+                    msg_type,
+                    Box::new(StatusInboxHandler {
+                        inbox: Arc::clone(&status_inbox),
+                    }),
+                );
+            }
         }
 
         let trigger_inbox: TriggerInbox = Arc::new(Mutex::new(Vec::new()));
@@ -794,11 +722,11 @@ impl LevelScreen {
             }),
         );
 
-        let background_clear_inbox: BackgroundClearInbox = Arc::new(Mutex::new(Vec::new()));
+        let background_change_inbox: BackgroundChangeInbox = Arc::new(Mutex::new(Vec::new()));
         entity_dispatcher.subscribe(
             MessageType::Background,
-            Box::new(BackgroundClearHandler {
-                inbox: Arc::clone(&background_clear_inbox),
+            Box::new(BackgroundChangeHandler {
+                inbox: Arc::clone(&background_change_inbox),
             }),
         );
 
@@ -843,7 +771,7 @@ impl LevelScreen {
             player_move_inbox,
             create_object_inbox,
             sound_inbox,
-            background_clear_inbox,
+            background_change_inbox,
         }
     }
 
@@ -922,8 +850,7 @@ impl LevelScreen {
         self.pending = Some(next);
     }
 
-    /// Renders the base frame: the per-level sky fill over the game area
-    /// and the static level background.
+    /// Returns the per-level sky fill over the game area.
     ///
     /// The presenter already clears the indexed framebuffer to palette
     /// index 0 at the top of every `execute_and_present` call, and the
@@ -941,20 +868,13 @@ impl LevelScreen {
     /// loop appends it after the per-entity draw commands so the box paints
     /// on top of the level and any objects in front of it.
     fn render_base_frame(&self) -> Vec<RenderCommand> {
-        let mut commands = vec![RenderCommand::FillRect {
+        vec![RenderCommand::FillRect {
             x: GAME_AREA_X,
             y: GAME_AREA_Y,
             width: GAME_AREA_W,
             height: GAME_AREA_H,
             color: self.sky_color,
-        }];
-        commands.extend(render_map_background(
-            &self.jn,
-            &self.dma,
-            self.viewport_x,
-            self.viewport_y,
-        ));
-        commands
+        }]
     }
 
     /// Returns the player's bounding box, if a player entity exists.
@@ -967,6 +887,13 @@ impl LevelScreen {
             .iter()
             .find(|obj| obj.is_player())
             .map(|obj| obj.bounding_box())
+    }
+
+    /// Returns `true` from the hit that kills the player until the restart.
+    fn player_is_dying(&self) -> bool {
+        self.objects
+            .iter()
+            .any(|obj| obj.is_player() && obj.is_dead())
     }
 
     /// Advances every object entity by one tick.
@@ -1119,7 +1046,12 @@ impl LevelScreen {
     /// Called once per tick after [`Self::update_objects`] so that `Trigger`
     /// messages dispatched by switches and touch triggers during `update`
     /// are delivered to toggle walls and other trigger-sensitive objects
-    /// on the same tick.
+    /// on the same tick.  A trigger that a receiver used up is reported back
+    /// via [`ObjectEntity::trigger_consumed`].
+    ///
+    /// shortcut: walls and doors react on the next world tick, so a game saved
+    /// in exactly that 55 ms gap loses the trigger; store the pending flip in
+    /// the JN record if that ever shows up.
     fn route_triggers(&mut self) {
         let link_ids: Vec<i32> = {
             let mut queue = self
@@ -1131,9 +1063,15 @@ impl LevelScreen {
         if link_ids.is_empty() {
             return;
         }
-        for obj in self.objects.iter_mut() {
-            for &link_id in &link_ids {
-                obj.receive_trigger(link_id);
+        for link_id in link_ids {
+            let mut consumed = false;
+            for obj in self.objects.iter_mut() {
+                consumed |= obj.receive_trigger(link_id);
+            }
+            if consumed {
+                for obj in self.objects.iter_mut() {
+                    obj.trigger_consumed(link_id);
+                }
             }
         }
     }
@@ -1201,26 +1139,25 @@ impl LevelScreen {
         }
     }
 
-    /// Drains the background-clear inbox and replaces each named cell with a
-    /// transparent passable [`StdBackgroundEntity`].
+    /// Drains the background-change inbox and rebuilds each named cell from its
+    /// new map code.
     ///
     /// Called after [`Self::spawn_objects`] and before
-    /// [`Self::update_viewport`] so the cleared cell is absent from the
-    /// collision grid on the same tick the door opens.
-    fn apply_background_clears(&mut self) {
-        let clears: Vec<(i32, i32)> = {
+    /// [`Self::update_viewport`] so an opened door is passable on the same tick.
+    fn apply_background_changes(&mut self) {
+        let changes = {
             let mut queue = self
-                .background_clear_inbox
+                .background_change_inbox
                 .lock()
-                .expect("background clear inbox mutex poisoned");
+                .expect("background change inbox mutex poisoned");
             std::mem::take(&mut *queue)
         };
-        for (cx, cy) in clears {
-            if cx < 0 || cy < 0 {
+        for (cx, cy, map_code) in changes {
+            let (Ok(cx), Ok(cy)) = (usize::try_from(cx), usize::try_from(cy)) else {
                 continue;
-            }
-            if let Some(cell) = self.backgrounds.get_mut(cx as usize, cy as usize) {
-                *cell = Box::new(StdBackgroundEntity::transparent());
+            };
+            if let Some(cell) = self.backgrounds.get_mut(cx, cy) {
+                *cell = make_background_entity(map_code, &self.dma);
             }
         }
     }
@@ -1291,7 +1228,7 @@ impl LevelScreen {
         // convention: the world pixel currently at the viewport top-left is
         // `(-viewport_x, -viewport_y)`.  Compute that world origin once so the
         // cell iteration starts at the right tile and the screen conversion
-        // below stays consistent with `render_map_background`.
+        // below stays consistent.
         let world_origin_x = -viewport_x;
         let world_origin_y = -viewport_y;
         let start_cell_x = world_origin_x.div_euclid(BLOCK_SIZE_I);
@@ -1588,20 +1525,7 @@ impl LevelScreen {
         // displayed.  The FillRect erases the entire bar so leftover glyphs
         // from a previous message do not bleed past the new text length.
         if let Some(text) = self.status_text.as_ref() {
-            commands.push(RenderCommand::FillRect {
-                x: 0,
-                y: MESSAGE_BAR_Y,
-                width: SCREEN_WIDTH,
-                height: MESSAGE_BAR_H,
-                color: 0,
-            });
-            commands.push(RenderCommand::DrawText {
-                text: text.clone(),
-                x: STATUS_BAR_TEXT_X,
-                y: MESSAGE_BAR_Y + STATUS_BAR_TEXT_Y_OFFSET,
-                color_index: STATUS_BAR_TEXT_COLOR,
-                font: FontSize::Small,
-            });
+            commands.extend(message_bar_commands(text));
         }
 
         // Control-panel NOISE / TURTLE toggle indicators, reflecting state.
@@ -1647,11 +1571,11 @@ impl LevelScreen {
     /// Drives the open save/load overlay for one tick.
     ///
     /// In the **slot-picker** phase, up/down move the cursor (wrapping); the
-    /// throw/jump key confirms - a RESTORE returns
+    /// Enter/throw/jump key confirms - a RESTORE returns
     /// [`ScreenTransition::PerformLoad`], a SAVE enters the **name-entry**
     /// phase (prefilled with the slot's existing name). In name entry, typed
     /// characters (from `text_input`) append to the name, Backspace deletes,
-    /// the throw/jump key confirms the [`ScreenTransition::PerformSave`], and
+    /// Enter confirms the [`ScreenTransition::PerformSave`], and
     /// Escape cancels. Nav/confirm/backspace are debounced so one key press
     /// acts once; typed text is already a single-tick channel.
     fn update_control_menu(
@@ -1670,22 +1594,20 @@ impl LevelScreen {
         if in_name_entry
             && let Some(name) = self.control_menu.as_mut().and_then(|m| m.name.as_mut())
         {
-            for ch in text_input {
-                // Only printable ASCII is accepted: the CFG save-name field
-                // stores printable ASCII, so other characters would be stripped
-                // on persist. ASCII chars are one byte each, so SAVE_NAME_MAX is
-                // both the byte and character cap.
-                if (ch.is_ascii_graphic() || *ch == ' ') && name.len() < SAVE_NAME_MAX {
-                    name.push(*ch);
-                }
-            }
+            push_typed(name, text_input, SAVE_NAME_MAX);
         }
 
-        let up = input.contains(&InputCommand::Up) || input.contains(&InputCommand::PrevInventory);
-        let down =
-            input.contains(&InputCommand::Duck) || input.contains(&InputCommand::NextInventory);
-        let confirm =
-            input.contains(&InputCommand::ThrowItem) || input.contains(&InputCommand::Jump);
+        // While a name is typed only Enter confirms: Space and Shift map to
+        // Jump but are needed for typing.
+        let up = !in_name_entry
+            && (input.contains(&InputCommand::Up) || input.contains(&InputCommand::PrevInventory));
+        let down = !in_name_entry
+            && (input.contains(&InputCommand::Duck)
+                || input.contains(&InputCommand::NextInventory));
+        let confirm = input.contains(&InputCommand::Confirm)
+            || (!in_name_entry
+                && (input.contains(&InputCommand::ThrowItem)
+                    || input.contains(&InputCommand::Jump)));
         let cancel = input.contains(&InputCommand::Pause);
         let backspace = input.contains(&InputCommand::PrevInventory);
         let active = up || down || confirm || cancel || backspace;
@@ -1786,9 +1708,7 @@ impl LevelScreen {
         let mut jn = self.jn.clone();
 
         // Live background: write every cell's current DMA map code back so
-        // opened doors / cleared tiles survive the round-trip.  A cleared cell
-        // is `transparent()` and reports no map code; persist `0` (the empty /
-        // open-air sentinel) so the door does not reappear on restore.
+        // opened doors and moved walls survive the round-trip.
         for y in 0..BACKGROUND_GRID_HEIGHT {
             for x in 0..BACKGROUND_GRID_WIDTH {
                 let code = self
@@ -1806,16 +1726,12 @@ impl LevelScreen {
 
         // Save-data block from the live runtime state.
         let inventory: Vec<u16> = state.inventory.iter().map(|item| item.index()).collect();
-        let level = if self.level_number == MAP_LEVEL {
-            MAP_LEVEL as u16
-        } else {
-            self.level_number as u16
-        };
         jn.set_save_data(
-            level,
+            self.level_number as u16,
             state.health.max(0) as u16,
             &inventory,
             state.score.max(0) as u32,
+            state.lives.clamp(0, i32::from(u8::MAX)) as u8,
         );
         jn
     }
@@ -1834,20 +1750,22 @@ impl ScreenHandler for LevelScreen {
         self.pump_status_inbox(state);
 
         // Control-panel toggles: flip on the rising edge of the NOISE / TURTLE
-        // keys so a single press toggles exactly once.
+        // keys so a single press toggles exactly once. Skipped while a menu is
+        // open, where the same keys type letters into a save name.
+        let toggles_active = self.control_menu.is_none();
         let noise_down = input.contains(&InputCommand::ToggleNoise);
-        if noise_down && !self.noise_key_was_down {
+        if toggles_active && noise_down && !self.noise_key_was_down {
             state.noise_enabled = !state.noise_enabled;
         }
         self.noise_key_was_down = noise_down;
         let turtle_down = input.contains(&InputCommand::ToggleTurtle);
-        if turtle_down && !self.turtle_key_was_down {
+        if toggles_active && turtle_down && !self.turtle_key_was_down {
             state.turtle_enabled = !state.turtle_enabled;
         }
         self.turtle_key_was_down = turtle_down;
         // Playtest god-mode (G): port-added invincibility cheat.
         let god_down = input.contains(&InputCommand::ToggleGodMode);
-        if god_down && !self.god_key_was_down {
+        if toggles_active && god_down && !self.god_key_was_down {
             state.invincible = !state.invincible;
         }
         self.god_key_was_down = god_down;
@@ -1860,9 +1778,12 @@ impl ScreenHandler for LevelScreen {
         let mut menu_transition: Option<ScreenTransition> = None;
         let save_down = input.contains(&InputCommand::Save);
         let restore_down = input.contains(&InputCommand::Restore);
-        let pause_down = input.contains(&InputCommand::Pause);
+        // Q asks before leaving, like Escape; it quits only from the title menu.
+        let pause_down =
+            input.contains(&InputCommand::Pause) || input.contains(&InputCommand::Quit);
         if self.control_menu.is_none() && self.pending.is_none() {
-            if save_down && !self.save_key_was_down {
+            // A game saved mid-death would only ever restore into that death.
+            if save_down && !self.save_key_was_down && !self.player_is_dying() {
                 self.open_control_menu(ControlMenuKind::Save);
             } else if restore_down && !self.restore_key_was_down {
                 self.open_control_menu(ControlMenuKind::Load);
@@ -1907,7 +1828,7 @@ impl ScreenHandler for LevelScreen {
         //    switches touched this tick activate on the same tick).
         // 5. Drop entities that flagged themselves for removal.
         // 6. Spawn objects requested via CreateObject this tick.
-        // 7. Apply background-clear requests so opened doors are passable.
+        // 7. Apply background changes so opened doors are passable.
         // 8. Snap the viewport so the post-update player stays inside the
         //    96/48 px update border, clamped to the map bounds.
         // 9. Build the base frame using the freshly-snapped viewport.
@@ -1916,12 +1837,6 @@ impl ScreenHandler for LevelScreen {
         //     reference draw order).
         // 12. Message-box overlay last so transitions paint over everything
         //     else.
-        // Decrement the post-hit invincibility window once per tick so the
-        // player regains vulnerability after `PLAYER_INVINCIBILITY_TICKS`
-        // ticks of contact immunity following an enemy touch.
-        if state.invincibility_ticks > 0 {
-            state.invincibility_ticks -= 1;
-        }
         // Turtle (slow-motion) mode runs the world-update step only every other
         // tick.  Mirrors Java `AbstractExecutingStdLevel.doRunNext`: it executes
         // the cycle when `!turtleMode || turtleSwitch`, and flips `turtleSwitch`
@@ -1941,6 +1856,9 @@ impl ScreenHandler for LevelScreen {
         // the throw/jump press that closes the menu does not also drive the
         // player or advance the world a frame before the save snapshot is taken.
         if self.pending.is_none() && self.control_menu.is_none() && !menu_was_open && run_world {
+            // The contact immunity after a hit runs in world time, so a pause
+            // does not use it up.
+            state.invincibility_ticks = state.invincibility_ticks.saturating_sub(1);
             self.update_objects(world_input, state);
             self.apply_platform_moves();
             self.dispatch_player_touches(state);
@@ -1948,7 +1866,7 @@ impl ScreenHandler for LevelScreen {
             self.route_triggers();
             self.reap_removed_objects();
             self.spawn_objects();
-            self.apply_background_clears();
+            self.apply_background_changes();
         }
         self.update_viewport();
 
@@ -2029,7 +1947,7 @@ impl ScreenHandler for LevelScreen {
     /// map screen from memory on the next `ScreenTransition::Map`.
     ///
     /// Returns `None` for regular levels; those bytes are surfaced via
-    /// [`level_jn_bytes`] instead.
+    /// `level_jn_bytes` instead.
     fn map_jn_bytes(&self) -> Option<Vec<u8>> {
         if self.level_number == MAP_LEVEL {
             Some(self.jn_bytes.clone())
@@ -2064,6 +1982,12 @@ impl ScreenHandler for LevelScreen {
     /// Stores the save-slot names for the slot-picker overlay.
     fn set_save_slot_names(&mut self, names: Vec<String>) {
         self.save_slot_names = names;
+    }
+
+    /// Shows `text` in the message bar like a `StatusBarText` message.
+    fn show_status(&mut self, text: &str) {
+        self.status_text = Some(text.to_string());
+        self.status_text_ticks = LEVEL_MESSAGE_TICKS;
     }
 }
 
@@ -2188,12 +2112,7 @@ fn build_background_grid(jn: &JnFile, cache: &AssetCache) -> BackgroundGrid {
         let mut row: Vec<Box<dyn openjill_core::BackgroundEntity>> = Vec::with_capacity(width);
         for x in 0..width {
             let map_code = bg.map_code(x, y).unwrap_or(0);
-            let name = cache
-                .dma
-                .get_by_map_code(map_code)
-                .map(|entry| entry.name())
-                .unwrap_or("");
-            row.push(make_background_entity(name, map_code, cache));
+            row.push(make_background_entity(map_code, &cache.dma));
         }
         rows.push(row);
     }
@@ -2234,9 +2153,8 @@ fn viewport_game_rect(viewport_x: i32, viewport_y: i32) -> Rect {
 /// framebuffer the renderer consumes, on the other hand, has its origin at
 /// the screen's top-left and the visible game area positioned at
 /// `(GAME_AREA_X, GAME_AREA_Y)` with width [`GAME_AREA_W`] / height
-/// [`GAME_AREA_H`]. The translation mirrors the formula
-/// [`render_map_background`] / `tick_backgrounds` already use for background
-/// tiles:
+/// [`GAME_AREA_H`]. The translation mirrors the formula `tick_backgrounds`
+/// uses for background tiles:
 ///
 /// ```text
 /// screen_x = GAME_AREA_X + world_x - world_origin_x
@@ -2359,6 +2277,37 @@ fn find_checkpoint(jn: &JnFile, level_number: i32) -> Option<&JnObject> {
         .find(|obj| obj.object_type() == CHECKPOINT_OBJECT_TYPE && obj.counter() == needle)
 }
 
+/// JN object type of the player.
+const PLAYER_OBJECT_TYPE: u8 = 0;
+
+/// JN `state` of a player that enters a level (`PlayerState.BEGIN` in the Java
+/// reference).
+const PLAYER_STATE_BEGIN: i16 = 4;
+
+/// Moves the authored player to the checkpoint that starts `level_number`.
+///
+/// One file can hold several levels, and its authored player position fits only
+/// one of them.  The player stands on the bottom edge of the checkpoint.  Does
+/// nothing when the file has no such checkpoint or no player.
+pub fn place_player_at_checkpoint(jn: &mut JnFile, level_number: i32) {
+    let Some((x, bottom)) = find_checkpoint(jn, level_number)
+        .map(|marker| (marker.x(), marker.y().saturating_add(marker.height())))
+    else {
+        return;
+    };
+    let player = jn
+        .objects()
+        .iter()
+        .position(|obj| obj.object_type() == PLAYER_OBJECT_TYPE);
+    if let Some(player) = player.and_then(|index| jn.object_mut(index)) {
+        player.set_position(x, bottom.saturating_sub(player.height()));
+        player.set_speed(0, 0);
+        player.set_state(PLAYER_STATE_BEGIN);
+        player.set_sub_state(0);
+        player.set_state_count(0);
+    }
+}
+
 /// Returns the message-box text lines for the destination `level_number`,
 /// looked up against the embedded `level_messagebox_vga.json` `messages.JN1`
 /// table and split on `\n`.
@@ -2471,8 +2420,10 @@ fn render_control_menu(menu: &ControlMenu, names: &[String]) -> Vec<RenderComman
             String::from("SAVE GAME"),
             format!("SLOT {}", menu.cursor + 1),
             String::new(),
-            String::from("ENTER NAME:"),
+            String::from("TYPE A NAME:"),
             format!("{name}_"),
+            String::new(),
+            String::from("ENTER = SAVE"),
         ];
         return render_message_box(&lines);
     }
@@ -3378,13 +3329,60 @@ mod tests {
                 &[],                        // release (reset debounce)
                 &[InputCommand::ThrowItem], // confirm slot 0 -> name entry
                 &[],                        // release
-                &[InputCommand::ThrowItem], // confirm empty name -> save
+                &[InputCommand::Confirm],   // confirm empty name -> save
             ],
         );
         assert!(matches!(
             transition,
             Some(ScreenTransition::PerformSave { slot: 0, .. })
         ));
+    }
+
+    /// Unit under test: keys that both type and act while a save name is typed.
+    ///
+    /// Preconditions: name entry is open; the player types `My G` with Shift
+    /// held for the capitals, so Jump and the god-mode key are active too.
+    ///
+    /// Invariants asserted: neither Space nor Shift confirms, no cheat is
+    /// toggled, and Enter saves the full name.
+    #[test]
+    fn save_name_accepts_capitals_spaces_and_toggle_letters() {
+        let bytes = jn_bytes_with_objects(&[]);
+        let (mut screen, _dispatcher) = screen_with_dispatcher(bytes, 1);
+        let mut state = RuntimeState::new();
+        let mut press = |keys: &[InputCommand], text: &str| {
+            state.text_input = text.chars().collect();
+            let transition = screen
+                .tick(&keys.iter().copied().collect(), &mut state)
+                .transition;
+            (transition, state.invincible)
+        };
+
+        press(&[InputCommand::Save], "s");
+        press(&[], "");
+        press(&[InputCommand::Confirm], "");
+        press(&[], "");
+        for (keys, text) in [
+            (&[InputCommand::Jump][..], "M"),
+            (&[], "y"),
+            (&[InputCommand::Jump], " "),
+            (&[], ""),
+            (&[InputCommand::Jump, InputCommand::ToggleGodMode], "G"),
+            (&[], "x"),
+            (&[InputCommand::PrevInventory], ""),
+            (&[], ""),
+        ] {
+            assert_eq!(press(keys, text), (None, false));
+        }
+
+        let (transition, _) = press(&[InputCommand::Confirm], "");
+        assert_eq!(
+            transition,
+            Some(ScreenTransition::PerformSave {
+                slot: 0,
+                name: String::from("My G"),
+            })
+        );
     }
 
     /// Unit under test: typed characters in the save name-entry phase build the
@@ -3398,7 +3396,7 @@ mod tests {
         let mut save = ActiveInput::new();
         save.insert(InputCommand::Save);
         let mut confirm = ActiveInput::new();
-        confirm.insert(InputCommand::ThrowItem);
+        confirm.insert(InputCommand::Confirm);
 
         screen.tick(&save, &mut state); // open
         screen.tick(&ActiveInput::new(), &mut state); // release
@@ -3686,8 +3684,7 @@ mod tests {
 
     /// Unit under test: `translate_object_command` rewrites a world-coord
     /// `Blit` emitted from `ObjectEntity::draw` into framebuffer coordinates
-    /// using the OpenJill sign convention shared with `tick_backgrounds` and
-    /// `render_map_background`.
+    /// using the OpenJill sign convention shared with `tick_backgrounds`.
     ///
     /// Preconditions: a synthetic `Blit` with world `(x, y) = (200, 64)`,
     /// no clip; the active `viewport_x = -16` (world origin at `+16`),
@@ -3755,8 +3752,7 @@ mod tests {
     }
 
     /// Unit under test: `tick_backgrounds` derives screen pixel positions
-    /// from the viewport offset using the OpenJill sign convention shared
-    /// with `render_map_background`.
+    /// from the viewport offset using the OpenJill sign convention.
     ///
     /// Preconditions: a synthetic JN whose background layer at cell
     /// `(5, 0)` carries a non-transparent map code, paired with a DMA file
@@ -3767,8 +3763,7 @@ mod tests {
     /// Invariants asserted: the background blit for that cell lands at
     /// `screen_x = GAME_AREA_X + cell_world_x - world_origin_x`, which for
     /// `viewport_x = -16` (world origin at `+16`) and `cell_world_x = 80`
-    /// puts the blit at `80 + 80 - 16 = 144` — the position
-    /// `render_map_background` would also produce.
+    /// puts the blit at `80 + 80 - 16 = 144`.
     #[test]
     fn tick_backgrounds_uses_openjill_viewport_sign() {
         // Synthesize a one-entry DMA file matching the parser layout:
@@ -3829,7 +3824,7 @@ mod tests {
         assert_eq!(
             blit,
             (expected_screen_x, expected_screen_y),
-            "background blit must use the same viewport sign convention as render_map_background"
+            "background blit must use the OpenJill viewport sign convention"
         );
     }
 
@@ -4381,5 +4376,41 @@ mod tests {
             message_bar_draw_text(&after.commands).is_none(),
             "status-bar text must clear after LEVEL_MESSAGE_TICKS ticks"
         );
+    }
+
+    /// Unit under test: the SAVE key while the player dies.
+    ///
+    /// Invariant asserted: no menu opens in the `Die` state (JN state 5), but it
+    /// does while the player stands.
+    #[test]
+    fn save_menu_stays_closed_while_the_player_dies() {
+        for (player_state, opens) in [(0, true), (5, false)] {
+            let mut jn = JnFile::from_bytes(jn_bytes_with_typed_objects(&[(0, 0, 32, 32)]))
+                .expect("synthetic JN parses");
+            jn.object_mut(0).expect("player").set_state(player_state);
+            let (mut screen, _dispatcher) = screen_with_dispatcher(jn.to_bytes(), 1);
+            let mut input = ActiveInput::new();
+            input.insert(InputCommand::Save);
+            screen.tick(&input, &mut RuntimeState::new());
+            assert_eq!(screen.control_menu.is_some(), opens, "state {player_state}");
+        }
+    }
+
+    /// Unit under test: the Q key and the contact immunity in a paused level.
+    ///
+    /// Invariants asserted: Q opens the exit question without leaving, and the
+    /// immunity left over from a hit does not run down while the menu is open.
+    #[test]
+    fn quit_key_asks_and_pause_keeps_immunity() {
+        let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
+        let mut state = RuntimeState::new();
+        state.invincibility_ticks = 10;
+        let mut input = ActiveInput::new();
+        input.insert(InputCommand::Quit);
+        for _ in 0..5 {
+            assert!(screen.tick(&input, &mut state).transition.is_none());
+        }
+        assert!(screen.control_menu.is_some());
+        assert_eq!(state.invincibility_ticks, 10);
     }
 }

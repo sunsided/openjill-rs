@@ -112,7 +112,7 @@ pub trait ObjectEntity: Send {
     ///
     /// Override for entities that emit more than one sprite per frame (e.g.
     /// the gator, which draws head and tail as two separate blits).  The
-    /// default implementation delegates to [`draw`].
+    /// default implementation delegates to [`Self::draw`].
     fn draw_multi(&self) -> Vec<RenderCommand> {
         self.draw().into_iter().collect()
     }
@@ -171,9 +171,9 @@ pub trait ObjectEntity: Send {
         false
     }
 
-    /// Returns `true` when this object is a purely cosmetic / decorative
-    /// entity (e.g. a colored-bullet scatter particle from an enemy
-    /// death burst) that must not participate in collision passes.
+    /// Returns `true` when thrown projectiles must pass through this object:
+    /// cosmetic entities (e.g. a scatter particle from an enemy death burst)
+    /// and invisible ones (checkpoints, touch triggers, text markers).
     ///
     /// The level loop's projectile-vs-enemy hit pass uses this to skip
     /// decorative targets so a player-thrown projectile resting at the
@@ -235,7 +235,18 @@ pub trait ObjectEntity: Send {
     /// Objects that respond to triggers (e.g. `ToggleWallEntity`) compare
     /// `link_id` against their own stored link identifier and act accordingly;
     /// all other objects use this no-op default.
-    fn receive_trigger(&mut self, _link_id: i32) {}
+    ///
+    /// Returns `true` when the trigger is used up, so a touch trigger must not
+    /// fire again (see [`Self::trigger_consumed`]).
+    fn receive_trigger(&mut self, _link_id: i32) -> bool {
+        false
+    }
+
+    /// Tells this object that a receiver used up the trigger `link_id`.
+    ///
+    /// A touch trigger that fired it removes itself; otherwise it would flip a
+    /// toggle wall back and forth on every tick the player stands on it.
+    fn trigger_consumed(&mut self, _link_id: i32) {}
 
     /// Applies a platform-driven position delta to this object.
     ///
@@ -243,9 +254,8 @@ pub trait ObjectEntity: Send {
     /// [`crate::message::MessageType::PlayerMove`] message with a
     /// [`crate::message::MessagePayload::Move`] payload was dispatched by a
     /// lift entity.  The player entity overrides this to translate its
-    /// bounding box without collision checking, matching the Java reference's
-    /// `AbstractPlayerManager.msgPlayerMove` behavior; all other objects use
-    /// this no-op default.
+    /// bounding box (the lift already checked for free space) and to stand
+    /// still; all other objects use this no-op default.
     fn apply_platform_move(&mut self, _dx: i32, _dy: i32) {}
 
     /// Serializes this object's full live state back into a [`JnObject`] for a

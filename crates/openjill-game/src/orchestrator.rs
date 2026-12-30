@@ -18,7 +18,7 @@ use crate::screens::high_score_entry::HighScoreEntryScreen;
 use crate::screens::intro_screens::{
     credits_screen, noisemaker_screen, ordering_info_screen, story_screen,
 };
-use crate::screens::level_screen::{EPISODE_1_SKY_COLOR, LevelScreen};
+use crate::screens::level_screen::{EPISODE_1_SKY_COLOR, LevelScreen, place_player_at_checkpoint};
 use crate::screens::start_menu::StartMenuScreen;
 
 /// Constructs a fresh [`StartMenuScreen`] from the given asset cache and the
@@ -66,49 +66,6 @@ fn transition_resets_input(transition: &ScreenTransition) -> bool {
     )
 }
 
-/// Loads the active episode's world-map JN file ([`Episode::map_jn`]) from
-/// `data_dir` and constructs a [`LevelScreen`] with [`MAP_LEVEL`] as the level
-/// number.
-///
-/// Using `LevelScreen` for the map matches the Java reference `MapLevelHandler`
-/// which inherits `AbstractExecutingStdLevel` - the same entity update loop as
-/// regular levels, giving the map full player physics and input.
-fn load_map_screen(
-    data_dir: &DataDirectory,
-    episode: &Episode,
-    cache: &AssetCache,
-    dispatcher: &mut MessageDispatcher,
-) -> Result<LevelScreen, LevelLoadError> {
-    let map_file = episode.map_jn();
-    let path = data_dir
-        .resolve_path_case_insensitive(&map_file)
-        .map_err(LevelLoadError::Resolve)?;
-    let bytes = std::fs::read(&path).map_err(LevelLoadError::Read)?;
-    LevelScreen::from_bytes(bytes, cache, MAP_LEVEL, dispatcher, EPISODE_1_SKY_COLOR)
-        .map_err(LevelLoadError::Parse)
-}
-
-/// Loads a level JN file from `data_dir` and constructs a [`LevelScreen`].
-///
-/// Used by [`GameOrchestrator::apply_transition`] on
-/// [`ScreenTransition::Level`] when no in-memory bytes are available for the
-/// requested level file.  `cache` supplies the shared episode assets (DMA,
-/// SHA) consumed by the object and background entity factories.
-fn load_level_screen(
-    data_dir: &DataDirectory,
-    cache: &AssetCache,
-    file: &str,
-    level_number: i32,
-    dispatcher: &mut MessageDispatcher,
-) -> Result<LevelScreen, LevelLoadError> {
-    let path = data_dir
-        .resolve_path_case_insensitive(file)
-        .map_err(LevelLoadError::Resolve)?;
-    let bytes = std::fs::read(&path).map_err(LevelLoadError::Read)?;
-    LevelScreen::from_bytes(bytes, cache, level_number, dispatcher, EPISODE_1_SKY_COLOR)
-        .map_err(LevelLoadError::Parse)
-}
-
 /// Owns the current screen handler and drives the game tick and transition loop.
 ///
 /// Constructed once at application start from a [`DataDirectory`]. The winit
@@ -123,9 +80,7 @@ pub struct GameOrchestrator {
     handler: Box<dyn ScreenHandler>,
     /// Data directory used to open JN files on screen transitions.
     ///
-    /// Used in child issues 4-6 when `apply_transition` constructs `MapScreen`
-    /// and `LevelScreen`, which must load their respective JN files from disk.
-    #[allow(dead_code)]
+    /// Used when `apply_transition` loads a JN file for a new `LevelScreen`.
     data_dir: DataDirectory,
     /// Active episode descriptor used to address per-episode JN filenames
     /// during screen transitions.
@@ -136,21 +91,10 @@ pub struct GameOrchestrator {
     /// before each transition, mirroring `putCurrentLevelInFileMemory` from the
     /// Java reference implementation.
     map_jn_bytes: Option<Vec<u8>>,
-    /// Serialized current-level JN bytes preserved for restart-level operations.
+    /// JN bytes of the current level as the player entered (or restored) it.
     ///
-    /// Populated from the outgoing handler's
-    /// [`ScreenHandler::level_jn_bytes`] whenever a level screen is replaced.
-    /// Used to satisfy `ScreenTransition::RestartLevel` and to fall back to
-    /// in-memory bytes for the previously visited level.
+    /// Used to satisfy `ScreenTransition::RestartLevel`.
     level_jn_bytes: Option<Vec<u8>>,
-    /// File name of the level currently held in [`level_jn_bytes`], when one
-    /// is cached.  Used so [`apply_transition`] can decide whether the
-    /// preserved bytes can be reused for an incoming
-    /// [`ScreenTransition::Level`].
-    ///
-    /// [`apply_transition`]: GameOrchestrator::apply_transition
-    /// [`level_jn_bytes`]: GameOrchestrator::level_jn_bytes
-    level_jn_file: Option<String>,
     /// Level number associated with [`level_jn_bytes`], when one is cached.
     ///
     /// [`level_jn_bytes`]: GameOrchestrator::level_jn_bytes
@@ -159,9 +103,8 @@ pub struct GameOrchestrator {
     /// `CheckpointChangeLevel`, `CheckpointChangeLevelPrevious`, and
     /// `DieRestartLevel` messages from gameplay subsystems.
     ///
-    /// The orchestrator clears the dispatcher before constructing a new
-    /// [`LevelScreen`] so stale handlers from a previous level do not survive
-    /// the transition.
+    /// Every new [`LevelScreen`] gets a fresh dispatcher, so stale handlers
+    /// from a previous level do not survive the transition.
     dispatcher: MessageDispatcher,
     /// Render commands from the most recent game tick.
     ///
@@ -171,10 +114,8 @@ pub struct GameOrchestrator {
     last_commands: Vec<RenderCommand>,
     /// Snapshot of [`RuntimeState`] taken the moment a new level is entered.
     ///
-    /// Used by `RestartLevel` to restore health and inventory to their
-    /// level-entry values while preserving accumulated score.  Mirrors the
-    /// Java reference behavior where dying resets inventory to the pre-level
-    /// state rather than the game-start state.
+    /// Used by `RestartLevel` to restore health, inventory, and score to their
+    /// level-entry values, like `loadRestartLevel` in the Java reference.
     level_entry_state: Option<RuntimeState>,
     /// Set to `true` when the active handler requests [`ScreenTransition::Quit`].
     quitting: bool,
@@ -221,7 +162,6 @@ impl GameOrchestrator {
             episode,
             map_jn_bytes: None,
             level_jn_bytes: None,
-            level_jn_file: None,
             level_jn_number: None,
             dispatcher: MessageDispatcher::new(),
             last_commands: Vec::new(),
@@ -247,7 +187,7 @@ impl GameOrchestrator {
     /// Applies `transition` immediately, bypassing the message-dispatcher
     /// pipeline.
     ///
-    /// Intended for developer tooling (e.g. the debug `L` key) that needs to
+    /// Intended for developer tooling (e.g. the debug `F9` key) that needs to
     /// drop the orchestrator into a specific screen without standing up a full
     /// gameplay loop first.
     pub fn force_transition(&mut self, transition: ScreenTransition) {
@@ -365,21 +305,21 @@ impl GameOrchestrator {
     /// Captures a **live** JN snapshot of the active screen
     /// ([`ScreenHandler::snapshot_jn_bytes`]) - the current background, object
     /// entities, and runtime save-data - and pairs it with the orchestrator's
-    /// cached bytes for the half the active screen does not own (the
-    /// last-visited map when saving inside a level, or the last level when
-    /// saving on the map). Returns [`SaveError::NothingToSave`] when no level
-    /// has been entered yet (e.g. from the start menu).
+    /// cached map bytes when saving inside a level. On the map the live
+    /// snapshot fills both halves. Returns [`SaveError::NothingToSave`] when no
+    /// game is running (e.g. from the start menu).
     pub fn save_to_slot(&mut self, slot: usize, name: &str) -> Result<(), SaveError> {
         // A save requires an active game screen producing a live snapshot;
         // the start menu / intro screens return `None`.
         let Some(live) = self.handler.snapshot_jn_bytes(&self.state) else {
             return Err(SaveError::NothingToSave);
         };
-        // The active screen owns exactly one half (map or level); the live
-        // snapshot fills that half and the cached bytes fill the other. The
-        // `is_world_map()` check is cheap (no buffer clone).
+        // In a level the live snapshot fills the level half and the cached
+        // bytes fill the map half. On the map it fills both: there may be no
+        // level yet, and restore reads the level half to learn where the player
+        // was, which only the live map snapshot records as `MAP_LEVEL`.
         let (map, level): (Option<&[u8]>, Option<&[u8]>) = if self.handler.is_world_map() {
-            (Some(live.as_slice()), self.level_jn_bytes.as_deref())
+            (Some(live.as_slice()), Some(live.as_slice()))
         } else {
             (self.map_jn_bytes.as_deref(), Some(live.as_slice()))
         };
@@ -396,9 +336,9 @@ impl GameOrchestrator {
     /// Reads back the `(map, level)` JN snapshots, caches the map bytes for the
     /// next `Map` transition, and reconstructs the saved screen: the world map
     /// when the saved level number is [`MAP_LEVEL`], otherwise the level.
-    /// Health / score / inventory are restored from the reconstructed screen's
-    /// save-data block; `lives` is not in the DOS save block and is carried
-    /// as-is.
+    /// Health, score, inventory, and lives are restored from the reconstructed
+    /// screen's save-data block; a save without a life count (older versions,
+    /// the DOS game) keeps the current one.
     ///
     /// The restore is **transactional**: every fallible step (parsing the
     /// snapshots, constructing the replacement screen into a fresh dispatcher)
@@ -409,70 +349,115 @@ impl GameOrchestrator {
         let level_jn = JnFile::from_bytes(level_bytes.clone()).map_err(SaveError::Parse)?;
         let level_number = i32::from(level_jn.save_data().level() as i16);
 
-        // Build the replacement screen into a fresh dispatcher and recover the
-        // runtime state, all in locals; nothing on `self` is touched yet.
-        let mut new_dispatcher = MessageDispatcher::new();
-        if level_number == MAP_LEVEL {
-            // Saved on the world map: reconstruct the map; its (live) save-data
-            // block carries the runtime state.
+        // Level 0 marks map saves written by older versions, which stored the
+        // authored level file in the level half.
+        if level_number == MAP_LEVEL || level_number == 0 {
+            // Saved on the world map: its (live) save-data block carries the
+            // runtime state.
             let map_jn = JnFile::from_bytes(map_bytes.clone()).map_err(SaveError::Parse)?;
-            let restored_state = self.runtime_state_from(map_jn.save_data());
-            let screen = LevelScreen::from_bytes(
-                map_bytes.clone(),
-                &self.cache,
-                MAP_LEVEL,
-                &mut new_dispatcher,
-                EPISODE_1_SKY_COLOR,
-            )
-            .map_err(SaveError::Parse)?;
-
-            // Commit (infallible): swap in the new dispatcher, state, and screen.
-            self.dispatcher = new_dispatcher;
-            self.state = restored_state;
-            self.map_jn_bytes = Some(map_bytes);
+            self.install_level(map_bytes.clone(), MAP_LEVEL)
+                .map_err(SaveError::Parse)?;
+            self.state = self.runtime_state_from(map_jn.save_data());
             // No level context for a map restore (the player re-enters a level
             // from the map, which loads it fresh).
             self.level_jn_bytes = None;
-            self.level_jn_file = None;
             self.level_jn_number = None;
-            self.level_entry_state = Some(self.state.clone());
-            self.handler = Box::new(screen);
         } else {
-            let restored_state = self.runtime_state_from(level_jn.save_data());
-            let screen = LevelScreen::from_bytes(
-                level_bytes,
-                &self.cache,
-                level_number,
-                &mut new_dispatcher,
-                EPISODE_1_SKY_COLOR,
-            )
-            .map_err(SaveError::Parse)?;
-            let level_jn_bytes = screen.level_jn_bytes();
-
-            // Commit (infallible).
-            self.dispatcher = new_dispatcher;
-            self.state = restored_state;
-            self.map_jn_bytes = Some(map_bytes);
-            self.level_jn_bytes = level_jn_bytes;
-            self.level_jn_file = Some(self.episode.level_jn(level_number));
+            self.install_level(level_bytes.clone(), level_number)
+                .map_err(SaveError::Parse)?;
+            self.state = self.runtime_state_from(level_jn.save_data());
+            self.level_jn_bytes = Some(level_bytes);
             self.level_jn_number = Some(level_number);
-            self.level_entry_state = Some(self.state.clone());
-            self.handler = Box::new(screen);
         }
+        self.map_jn_bytes = Some(map_bytes);
+        self.level_entry_state = Some(self.state.clone());
         Ok(())
     }
 
+    /// Reads a level or map file from the data directory.
+    fn read_level_file(&self, file: &str) -> Result<Vec<u8>, LevelLoadError> {
+        let path = self
+            .data_dir
+            .resolve_path_case_insensitive(file)
+            .map_err(LevelLoadError::Resolve)?;
+        std::fs::read(path).map_err(LevelLoadError::Read)
+    }
+
+    /// Makes a [`LevelScreen`] built from `bytes` the active screen, with a
+    /// fresh dispatcher.  Changes nothing on `self` when `bytes` do not parse.
+    fn install_level(&mut self, bytes: Vec<u8>, number: i32) -> Result<(), JnReadError> {
+        let mut dispatcher = MessageDispatcher::new();
+        let screen = LevelScreen::from_bytes(
+            bytes,
+            &self.cache,
+            number,
+            &mut dispatcher,
+            EPISODE_1_SKY_COLOR,
+        )?;
+        self.dispatcher = dispatcher;
+        self.handler = Box::new(screen);
+        Ok(())
+    }
+
+    /// Opens the world map: the bytes from the last visit, or the authored map
+    /// file on the first one.
+    fn enter_map(&mut self) -> Result<(), LevelLoadError> {
+        let bytes = match self.map_jn_bytes.clone() {
+            Some(bytes) => bytes,
+            None => self.read_level_file(&self.episode.map_jn())?,
+        };
+        self.install_level(bytes, MAP_LEVEL)
+            .map_err(LevelLoadError::Parse)
+    }
+
+    /// Enters level `number` from its authored `file`, at the checkpoint that
+    /// starts it.
+    fn enter_level(&mut self, file: &str, number: i32) -> Result<(), LevelLoadError> {
+        let mut jn =
+            JnFile::from_bytes(self.read_level_file(file)?).map_err(LevelLoadError::Parse)?;
+        place_player_at_checkpoint(&mut jn, number);
+        let bytes = jn.to_bytes();
+        self.install_level(bytes.clone(), number)
+            .map_err(LevelLoadError::Parse)?;
+        self.level_jn_bytes = Some(bytes);
+        self.level_jn_number = Some(number);
+        self.level_entry_state = Some(self.state.clone());
+        Ok(())
+    }
+
+    /// Restarts the current level after a death that left lives over.
+    ///
+    /// Returns `false` when there is no level to restart.
+    fn restart_level(&mut self) -> bool {
+        let (Some(bytes), Some(number)) = (self.level_jn_bytes.clone(), self.level_jn_number)
+        else {
+            return false;
+        };
+        if self.install_level(bytes, number).is_err() {
+            return false;
+        }
+        if let Some(entry) = &self.level_entry_state {
+            self.state.health = entry.health;
+            self.state.inventory = entry.inventory.clone();
+            self.state.score = entry.score;
+        }
+        true
+    }
+
     /// Builds a fresh [`RuntimeState`] from a saved JN save-data block,
-    /// carrying the current `lives` (which the DOS save block omits).
+    /// keeping the current `lives` when the block has none.
     fn runtime_state_from(&self, save_data: &JnSaveData) -> RuntimeState {
         let mut state = self.state.clone();
         state.level = i32::from(save_data.level() as i16);
         state.health = i32::from(save_data.health());
         state.score = save_data.score() as i32;
+        if let Some(lives) = save_data.lives() {
+            state.lives = i32::from(lives);
+        }
         state.inventory = save_data
-            .inventory()
-            .iter()
-            .filter_map(|&code| InventoryObject::from_index(code))
+            .full_inventory()
+            .into_iter()
+            .filter_map(InventoryObject::from_index)
             .collect();
         state
     }
@@ -502,9 +487,6 @@ impl GameOrchestrator {
         };
         if let Some(bytes) = captured_map {
             self.map_jn_bytes = Some(bytes);
-        }
-        if let Some(bytes) = self.handler.level_jn_bytes() {
-            self.level_jn_bytes = Some(bytes);
         }
 
         match transition {
@@ -561,6 +543,7 @@ impl GameOrchestrator {
                 // intentionally not swapped so play resumes on the next tick.
                 if let Err(err) = self.save_to_slot(slot, &name) {
                     eprintln!("openjill-game: save to slot {slot} failed: {err}");
+                    self.handler.show_status("SAVE FAILED");
                 }
             }
             ScreenTransition::PerformLoad { slot } => {
@@ -568,97 +551,31 @@ impl GameOrchestrator {
                 // on failure the current screen is left untouched.
                 if let Err(err) = self.restore_from_slot(slot) {
                     eprintln!("openjill-game: restore from slot {slot} failed: {err}");
+                    self.handler.show_status("RESTORE FAILED");
                 }
             }
             ScreenTransition::RecordHighScore { name, score } => {
                 // From the high-score name-entry screen: record the run's score
                 // then start a fresh game at the menu.
-                if let Err(err) = self.record_high_score(&name, score) {
-                    eprintln!("openjill-game: failed to record high score: {err}");
-                }
+                let recorded = self.record_high_score(&name, score);
                 self.reset_to_start_menu();
+                if let Err(err) = recorded {
+                    eprintln!("openjill-game: failed to record high score: {err}");
+                    self.handler.show_status("HIGH SCORE NOT SAVED");
+                }
             }
+            // A level that cannot be opened keeps the running game on screen, so
+            // the player can still save it.
             ScreenTransition::Map => {
-                self.dispatcher.clear();
-                let map_file = self.episode.map_jn();
-                // Prefer the in-memory map JN bytes captured from a previous
-                // visit; only reach to disk on the first transition to Map.
-                // LevelScreen with MAP_LEVEL gives the map the full entity
-                // update loop (player physics, input, viewport scrolling),
-                // matching the Java reference MapLevelHandler.
-                let map_result = match self.map_jn_bytes.clone() {
-                    Some(bytes) => LevelScreen::from_bytes(
-                        bytes,
-                        &self.cache,
-                        MAP_LEVEL,
-                        &mut self.dispatcher,
-                        EPISODE_1_SKY_COLOR,
-                    )
-                    .map_err(LevelLoadError::Parse),
-                    None => load_map_screen(
-                        &self.data_dir,
-                        self.episode,
-                        &self.cache,
-                        &mut self.dispatcher,
-                    ),
-                };
-                match map_result {
-                    Ok(screen) => {
-                        self.handler = Box::new(screen);
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "openjill-game: failed to load {map_file} ({err}); falling back to start menu"
-                        );
-                        self.handler =
-                            Box::new(make_start_menu(&self.cache, self.saves.cfg(), self.episode));
-                    }
+                if let Err(err) = self.enter_map() {
+                    eprintln!("openjill-game: failed to load the map: {err}");
+                    self.handler.show_status("MAP NOT FOUND");
                 }
             }
             ScreenTransition::Level { file, number } => {
-                self.dispatcher.clear();
-                // Filenames are compared with ASCII case-insensitivity to
-                // match `DataDirectory::resolve_path_case_insensitive`; a
-                // transition payload using different casing than the cached
-                // entry should still hit the in-memory bytes.
-                let cached = self
-                    .level_jn_bytes
-                    .as_ref()
-                    .zip(self.level_jn_file.as_ref())
-                    .filter(|(_, cached_file)| cached_file.eq_ignore_ascii_case(file.as_str()))
-                    .map(|(bytes, _)| bytes.clone());
-                let level_result = match cached {
-                    Some(bytes) => LevelScreen::from_bytes(
-                        bytes,
-                        &self.cache,
-                        number,
-                        &mut self.dispatcher,
-                        EPISODE_1_SKY_COLOR,
-                    )
-                    .map_err(LevelLoadError::Parse),
-                    None => load_level_screen(
-                        &self.data_dir,
-                        &self.cache,
-                        &file,
-                        number,
-                        &mut self.dispatcher,
-                    ),
-                };
-                match level_result {
-                    Ok(screen) => {
-                        self.level_jn_bytes = screen.level_jn_bytes();
-                        self.level_jn_file = Some(file);
-                        self.level_jn_number = Some(number);
-                        self.level_entry_state = Some(self.state.clone());
-                        self.handler = Box::new(screen);
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "openjill-game: failed to load level {file} ({err}); falling back to start menu"
-                        );
-                        self.handler =
-                            Box::new(make_start_menu(&self.cache, self.saves.cfg(), self.episode));
-                    }
+                if let Err(err) = self.enter_level(&file, number) {
+                    eprintln!("openjill-game: failed to load level {file}: {err}");
+                    self.handler.show_status("LEVEL NOT FOUND");
                 }
             }
             ScreenTransition::RestartLevel => {
@@ -671,43 +588,9 @@ impl GameOrchestrator {
                 }
                 if self.state.lives <= 0 {
                     self.game_over();
-                } else if let Some(bytes) = self.level_jn_bytes.clone() {
-                    self.dispatcher.clear();
-                    let level_number = self.level_jn_number.unwrap_or(0);
-                    match LevelScreen::from_bytes(
-                        bytes,
-                        &self.cache,
-                        level_number,
-                        &mut self.dispatcher,
-                        EPISODE_1_SKY_COLOR,
-                    ) {
-                        Ok(screen) => {
-                            if let Some(entry) = &self.level_entry_state {
-                                self.state.health = entry.health;
-                                self.state.inventory = entry.inventory.clone();
-                            }
-                            self.handler = Box::new(screen);
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "openjill-game: failed to restart level ({err}); falling back to start menu"
-                            );
-                            self.handler = Box::new(make_start_menu(
-                                &self.cache,
-                                self.saves.cfg(),
-                                self.episode,
-                            ));
-                        }
-                    }
-                } else {
-                    eprintln!(
-                        "openjill-game: RestartLevel requested without cached level bytes; falling back to start menu"
-                    );
-                    // Clear the dispatcher before the swap so no stale level
-                    // subscribers or pending messages survive into the menu.
-                    self.dispatcher.clear();
-                    self.handler =
-                        Box::new(make_start_menu(&self.cache, self.saves.cfg(), self.episode));
+                } else if !self.restart_level() {
+                    eprintln!("openjill-game: no level to restart; back to the start menu");
+                    self.reset_to_start_menu();
                 }
             }
         }
@@ -750,7 +633,6 @@ impl GameOrchestrator {
         self.state = RuntimeState::new();
         self.map_jn_bytes = None;
         self.level_jn_bytes = None;
-        self.level_jn_file = None;
         self.level_jn_number = None;
         self.level_entry_state = None;
         self.dispatcher.clear();
@@ -814,13 +696,13 @@ mod tests {
     use super::{GameOrchestrator, SaveError};
     use crate::asset_cache::AssetCache;
     use crate::saves::SaveStore;
+    use crate::screens::high_score_entry::HighScoreEntryScreen;
     use openjill_core::runtime::RuntimeState;
     use openjill_core::{
         ActiveInput, InputCommand, InventoryObject, RenderCommand, ScreenHandler, ScreenTransition,
         SoundEvent, TickResult,
     };
     use openjill_data::DataDirectory;
-    use openjill_data::cfg::CfgFile;
     use openjill_data::dma::DmaFile;
     use openjill_data::episode;
     use openjill_data::jn::JnFile;
@@ -839,12 +721,6 @@ mod tests {
     /// all zeros: no text entries are parsed.
     const VCL_MIN_BYTES: usize = 400 + 40 * 4 + 40 * 2;
 
-    /// Byte count for a minimal valid CFG file with all-zero fields.
-    ///
-    /// 10 high-score names (10 bytes each) + 20-byte hole + 10 i32 scores +
-    /// 6 save names (12 bytes each) + setup/joystick/display/music/sound flags.
-    const CFG_MIN_BYTES: usize = 10 * 10 + 20 + 10 * 4 + 6 * 12 + 2 + 2 + 6 * 2 + 2 + 2 + 2;
-
     /// Byte count for a minimal valid `JnFile` with all-zero background and save data.
     ///
     /// 128×64 background cells (u16 each) + 0-object count (u16) + save data block.
@@ -858,14 +734,11 @@ mod tests {
         let sha =
             ShaFile::from_bytes(vec![0u8; SHA_HEADER_BYTES]).expect("zero SHA header should parse");
         let vcl = VclFile::from_bytes(vec![0u8; VCL_MIN_BYTES]).expect("zero VCL should parse");
-        let cfg = CfgFile::from_bytes(vec![0u8; CFG_MIN_BYTES], episode::JILL1.jn_ext)
-            .expect("zero CFG should parse");
         let intro_jn = JnFile::from_bytes(vec![0u8; JN_MIN_BYTES]).expect("zero JN should parse");
         AssetCache {
             dma,
             sha,
             vcl,
-            cfg,
             intro_jn,
         }
     }
@@ -875,15 +748,16 @@ mod tests {
     /// Bypasses `DataDirectory` asset loading so the orchestrator tick/transition
     /// logic can be tested without real game files.
     fn orchestrator_with_handler(handler: Box<dyn ScreenHandler>) -> GameOrchestrator {
+        let saves = test_save_store();
         GameOrchestrator {
             cache: synthetic_cache(),
             state: RuntimeState::new(),
             handler,
-            data_dir: DataDirectory::new(std::env::temp_dir()),
+            // Level files are looked up in the per-test directory.
+            data_dir: DataDirectory::new(saves.dir_path()),
             episode: &episode::JILL1,
             map_jn_bytes: None,
             level_jn_bytes: None,
-            level_jn_file: None,
             level_jn_number: None,
             dispatcher: openjill_core::MessageDispatcher::new(),
             last_commands: Vec::new(),
@@ -891,7 +765,7 @@ mod tests {
             quitting: false,
             sound_events: Vec::new(),
             suppress_input_until_release: false,
-            saves: test_save_store(),
+            saves,
         }
     }
 
@@ -1098,7 +972,7 @@ mod tests {
         // the start menu, which would arm the guard; give it a life budget and
         // cached bytes so it restarts a level instead.
         orchestrator.state.lives = 3;
-        seed_level_cache(&mut orchestrator, "1.JN1", 1);
+        write_level_file(&orchestrator, "1.JN1");
 
         // A movement key is held across the transition; it must still carry.
         let mut held = ActiveInput::new();
@@ -1172,7 +1046,7 @@ mod tests {
     /// that does **not** contain `MAP.JN1`.  A `OneShotTransitionHandler`
     /// returns `ScreenTransition::Map` on its first tick.
     ///
-    /// Invariants asserted: after the tick, the new handler is a `MapScreen`
+    /// Invariants asserted: after the tick, the new handler is the world map
     /// (its `map_jn_bytes` returns the same bytes the orchestrator was seeded
     /// with).  Reaching to disk would fail because the temp dir has no
     /// `MAP.JN1`, so the only way this assertion passes is via the in-memory
@@ -1190,7 +1064,7 @@ mod tests {
         assert_eq!(
             orchestrator.handler.map_jn_bytes(),
             Some(synthetic_map),
-            "MapScreen must be constructed from preserved bytes, not the (empty) disk dir"
+            "the world map must be constructed from preserved bytes, not the (empty) disk dir"
         );
     }
 
@@ -1232,7 +1106,7 @@ mod tests {
         orchestrator.state.inventory.push(InventoryObject::Gem);
         orchestrator.state.score = 1234;
         orchestrator.map_jn_bytes = Some(vec![0u8; JN_MIN_BYTES]);
-        seed_level_cache(&mut orchestrator, "1.JN1", 1);
+        write_level_file(&orchestrator, "1.JN1");
 
         orchestrator.tick(&ActiveInput::default());
 
@@ -1248,21 +1122,20 @@ mod tests {
         assert!(
             orchestrator.map_jn_bytes.is_none()
                 && orchestrator.level_jn_bytes.is_none()
-                && orchestrator.level_jn_file.is_none()
                 && orchestrator.level_jn_number.is_none()
                 && orchestrator.level_entry_state.is_none(),
             "all cached level/map state must clear so the next game starts fresh"
         );
     }
 
-    /// Test helper: seeds the orchestrator with an in-memory level file so a
-    /// subsequent `ScreenTransition::Level` reuses the bytes instead of
-    /// reaching to disk.
-    fn seed_level_cache(orchestrator: &mut GameOrchestrator, file: &str, number: i32) {
-        let bytes = vec![0u8; JN_MIN_BYTES];
-        orchestrator.level_jn_bytes = Some(bytes);
-        orchestrator.level_jn_file = Some(file.to_string());
-        orchestrator.level_jn_number = Some(number);
+    /// Test helper: writes an empty level `file` into the orchestrator's data
+    /// directory so a `ScreenTransition::Level` can open it.
+    fn write_level_file(orchestrator: &GameOrchestrator, file: &str) {
+        std::fs::write(
+            orchestrator.saves.dir_path().join(file),
+            vec![0u8; JN_MIN_BYTES],
+        )
+        .expect("level file writes");
     }
 
     /// Drives the orchestrator past the level message-box countdown so any
@@ -1274,38 +1147,46 @@ mod tests {
         }
     }
 
-    /// Unit under test: `apply_transition` on `ScreenTransition::Level` uses
-    /// preserved bytes from [`GameOrchestrator::level_jn_bytes`] and registers
-    /// the resulting [`LevelScreen`] as the active handler.
+    /// Unit under test: `ScreenTransition::Level` and `ScreenTransition::Map`
+    /// when the file is missing.
     ///
-    /// Preconditions: the orchestrator is seeded with synthetic level bytes
-    /// for `"JN1L01.JN1"`; a `OneShotTransitionHandler` returns
-    /// `ScreenTransition::Level { file: "JN1L01.JN1", number: 1 }` on its
-    /// first tick.
+    /// Preconditions: a level is running and the state carries a score; the data
+    /// directory has neither the next level nor the map.
     ///
-    /// Invariants asserted: the transition payload uses lower-case
-    /// `"jn1l01.jn1"` while the orchestrator cache holds the upper-case
-    /// `"JN1L01.JN1"`; after the tick, the active handler still reports the
-    /// seeded level bytes, confirming the cache match is ASCII
-    /// case-insensitive (matching `resolve_path_case_insensitive`).
+    /// Invariants asserted: the running level and the state stay, and the
+    /// message bar names the problem.
     #[test]
-    fn level_transition_cache_match_is_case_insensitive() {
-        let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
-            file: String::from("jn1l01.jn1"),
-            number: 1,
-        }));
-        let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "JN1L01.JN1", 1);
-        let expected_bytes = orchestrator.level_jn_bytes.clone();
+    fn missing_level_or_map_keeps_the_running_game() {
+        for (transition, notice) in [
+            (
+                ScreenTransition::Level {
+                    file: String::from("77.JN1"),
+                    number: 77,
+                },
+                "LEVEL NOT FOUND",
+            ),
+            (ScreenTransition::Map, "MAP NOT FOUND"),
+        ] {
+            let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
+                file: String::from("1.JN1"),
+                number: 1,
+            }));
+            let mut orchestrator = orchestrator_with_handler(handler);
+            write_level_file(&orchestrator, "1.JN1");
+            orchestrator.tick(&ActiveInput::default());
+            orchestrator.state.score = 50;
 
-        let input: ActiveInput = Default::default();
-        orchestrator.tick(&input);
+            orchestrator.force_transition(transition);
+            let commands = orchestrator.tick(&ActiveInput::default());
 
-        assert_eq!(
-            orchestrator.handler.level_jn_bytes(),
-            expected_bytes,
-            "case-insensitive cache match must reuse seeded bytes without touching disk"
-        );
+            assert_eq!(orchestrator.level_jn_number, Some(1));
+            assert!(orchestrator.handler.level_jn_bytes().is_some());
+            assert_eq!(orchestrator.state.score, 50);
+            assert!(commands.iter().any(|command| matches!(
+                command,
+                RenderCommand::DrawText { text, .. } if text == notice
+            )));
+        }
     }
 
     /// Unit under test: [`GameOrchestrator::save_to_slot`] +
@@ -1325,7 +1206,7 @@ mod tests {
             number: 1,
         }));
         let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "1.JN1", 1);
+        write_level_file(&orchestrator, "1.JN1");
         // A cached map snapshot stands in for the SAVEM half.
         orchestrator.map_jn_bytes = Some(vec![0u8; JN_MIN_BYTES]);
 
@@ -1353,6 +1234,65 @@ mod tests {
         assert_eq!(orchestrator.level_jn_number, Some(1));
     }
 
+    /// Unit under test: saving and restoring on the world map before any level
+    /// was entered.
+    ///
+    /// Preconditions: the active handler is the world map; no level bytes are
+    /// cached; the state carries a score, two lives and more than 16 items.
+    ///
+    /// Invariants asserted: the save succeeds, and restoring it returns to the
+    /// map with the score, lives and every item intact.
+    #[test]
+    fn map_save_restores_to_the_map_with_progress() {
+        let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Map));
+        let mut orchestrator = orchestrator_with_handler(handler);
+        orchestrator.map_jn_bytes = Some(vec![0u8; JN_MIN_BYTES]);
+        orchestrator.tick(&ActiveInput::default());
+        assert!(orchestrator.handler.is_world_map());
+
+        let items = vec![InventoryObject::Gem; 20];
+        orchestrator.state.score = 5000;
+        orchestrator.state.lives = 2;
+        orchestrator.state.inventory = items.clone();
+        orchestrator.save_to_slot(0, "MAP").expect("save succeeds");
+
+        orchestrator.state = RuntimeState::new();
+        orchestrator.restore_from_slot(0).expect("restore succeeds");
+
+        assert!(orchestrator.handler.is_world_map());
+        assert_eq!(orchestrator.state.score, 5000);
+        assert_eq!(orchestrator.state.lives, 2);
+        assert_eq!(orchestrator.state.inventory, items);
+    }
+
+    /// Unit under test: a failed save tells the player.
+    ///
+    /// Preconditions: a level is active but no map bytes exist, so the save
+    /// cannot be built.
+    ///
+    /// Invariant asserted: the next frame draws the failure notice.
+    #[test]
+    fn failed_save_is_shown_in_the_message_bar() {
+        let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
+            file: String::from("1.JN1"),
+            number: 1,
+        }));
+        let mut orchestrator = orchestrator_with_handler(handler);
+        write_level_file(&orchestrator, "1.JN1");
+        orchestrator.tick(&ActiveInput::default());
+
+        orchestrator.force_transition(ScreenTransition::PerformSave {
+            slot: 0,
+            name: String::from("X"),
+        });
+        let commands = orchestrator.tick(&ActiveInput::default());
+
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            RenderCommand::DrawText { text, .. } if text == "SAVE FAILED"
+        )));
+    }
+
     /// Unit under test: [`GameOrchestrator::restore_from_slot`] is transactional.
     ///
     /// Preconditions: a slot holds a save whose level bytes do not parse as a
@@ -1378,36 +1318,12 @@ mod tests {
         assert_eq!(orchestrator.state.score, 555, "state must be untouched");
     }
 
-    /// Invariants asserted: after the tick, the active handler's
-    /// `level_jn_bytes` matches the seeded bytes, confirming the in-memory
-    /// path was taken without touching disk.
-    #[test]
-    fn level_transition_reuses_preserved_bytes_without_disk_read() {
-        let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
-            file: String::from("JN1L01.JN1"),
-            number: 1,
-        }));
-        let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "JN1L01.JN1", 1);
-        let expected_bytes = orchestrator.level_jn_bytes.clone();
-
-        let input: ActiveInput = Default::default();
-        orchestrator.tick(&input);
-
-        assert_eq!(
-            orchestrator.handler.level_jn_bytes(),
-            expected_bytes,
-            "LevelScreen must be constructed from preserved bytes, not the (empty) disk dir"
-        );
-    }
-
     /// Unit under test: `MessageDispatcher::send(CheckpointChangeLevel, …)`
     /// triggers a [`LevelScreen`] swap inside the orchestrator after exactly
     /// `LEVEL_MESSAGE_TICKS` further ticks.
     ///
     /// Preconditions: orchestrator runs a `LevelScreen` for `"JN1L01.JN1"`
-    /// (level 1); a second synthetic level file `"JN1L02.JN1"` is preloaded
-    /// into the level byte cache so the level transition can avoid disk.
+    /// (level 1); a second synthetic level file `"JN1L02.JN1"` exists.
     ///
     /// Invariants asserted: the active handler reports level number 2 after
     /// the countdown.
@@ -1418,18 +1334,12 @@ mod tests {
             number: 1,
         }));
         let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "JN1L01.JN1", 1);
+        write_level_file(&orchestrator, "JN1L01.JN1");
 
         let input: ActiveInput = Default::default();
         orchestrator.tick(&input);
 
-        // Replace cached bytes with a second synthetic level so the
-        // dispatched transition can resolve in-memory.
-        let level_two_bytes = vec![0u8; JN_MIN_BYTES];
-        orchestrator.level_jn_bytes = Some(level_two_bytes);
-        orchestrator.level_jn_file = Some(String::from("JN1L02.JN1"));
-        orchestrator.level_jn_number = Some(2);
-
+        write_level_file(&orchestrator, "JN1L02.JN1");
         orchestrator.dispatcher_mut().send(
             openjill_core::MessageType::CheckpointChangeLevel,
             openjill_core::MessagePayload::ChangeLevel(openjill_core::ChangeLevelPayload {
@@ -1444,7 +1354,7 @@ mod tests {
     }
 
     /// Unit under test: `MessageDispatcher::send(CheckpointChangeLevelPrevious, …)`
-    /// swaps the active `LevelScreen` back to a `MapScreen` after the level
+    /// swaps the active `LevelScreen` back to the world map after the level
     /// message-box countdown.
     ///
     /// Preconditions: orchestrator runs a `LevelScreen` for `"JN1L01.JN1"`;
@@ -1452,7 +1362,7 @@ mod tests {
     ///
     /// Invariants asserted: after the countdown, the active handler's
     /// `map_jn_bytes` reports the seeded MAP.JN1 bytes, confirming a swap to
-    /// `MapScreen`.
+    /// world map.
     #[test]
     fn dispatcher_previous_returns_to_map_screen() {
         let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
@@ -1460,7 +1370,7 @@ mod tests {
             number: 1,
         }));
         let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "JN1L01.JN1", 1);
+        write_level_file(&orchestrator, "JN1L01.JN1");
         let synthetic_map = vec![0u8; JN_MIN_BYTES];
         orchestrator.map_jn_bytes = Some(synthetic_map.clone());
 
@@ -1478,14 +1388,14 @@ mod tests {
     }
 
     /// Unit under test: `MessageDispatcher::send(DieRestartLevel, …)` builds
-    /// a fresh `LevelScreen` from the in-memory level bytes, leaving the
-    /// cached `level_jn_file` and `level_jn_number` unchanged.
+    /// a fresh `LevelScreen` from the in-memory level bytes with the score from
+    /// the level entry, leaving the cached `level_jn_number` unchanged.
     ///
     /// Preconditions: orchestrator runs a `LevelScreen` for `"JN1L01.JN1"`;
     /// the level byte cache holds the bytes used to construct it.
     ///
-    /// Invariants asserted: after the countdown, the cached level number is
-    /// unchanged (still `1`) and the active handler's `level_jn_bytes`
+    /// Invariants asserted: after the countdown, the points collected in the
+    /// level are gone, the cached level number is unchanged (still `1`), and the active handler's `level_jn_bytes`
     /// matches the cached bytes, confirming a restart-from-memory path.
     #[test]
     fn dispatcher_die_restart_reloads_level_from_memory() {
@@ -1494,11 +1404,14 @@ mod tests {
             number: 1,
         }));
         let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "JN1L01.JN1", 1);
-        let cached_bytes = orchestrator.level_jn_bytes.clone();
+        write_level_file(&orchestrator, "JN1L01.JN1");
+        orchestrator.state.score = 100;
 
         let input: ActiveInput = Default::default();
         orchestrator.tick(&input);
+        let cached_bytes = orchestrator.level_jn_bytes.clone();
+        assert!(cached_bytes.is_some());
+        orchestrator.state.score = 900;
 
         orchestrator.dispatcher_mut().send(
             openjill_core::MessageType::DieRestartLevel,
@@ -1508,6 +1421,7 @@ mod tests {
         drive_message_box_countdown(&mut orchestrator);
 
         assert_eq!(orchestrator.level_jn_number, Some(1));
+        assert_eq!(orchestrator.state.score, 100);
         assert_eq!(orchestrator.handler.level_jn_bytes(), cached_bytes);
     }
 
@@ -1525,9 +1439,9 @@ mod tests {
             number: 1,
         }));
         let mut orchestrator = orchestrator_with_handler(handler);
-        seed_level_cache(&mut orchestrator, "1.JN1", 1);
-        orchestrator.tick(&ActiveInput::default());
+        write_level_file(&orchestrator, "1.JN1");
         orchestrator.state.score = 500;
+        orchestrator.tick(&ActiveInput::default());
 
         // Three deaths exhaust the three starting lives (3 -> 2 -> 1 -> 0); the
         // third is game over, which (with a qualifying score) opens the
@@ -1547,10 +1461,10 @@ mod tests {
         );
 
         // Confirm the (default) name: release to reset the debounce, then press
-        // the throw key to record the high score and return to a fresh game.
+        // Enter to record the high score and return to a fresh game.
         orchestrator.tick(&ActiveInput::default());
         let mut confirm = ActiveInput::new();
-        confirm.insert(InputCommand::ThrowItem);
+        confirm.insert(InputCommand::Confirm);
         orchestrator.tick(&confirm);
 
         assert_eq!(
@@ -1759,5 +1673,55 @@ mod tests {
             on_map, captured,
             "returning from a level must restore the saved map position, not reset to the start"
         );
+    }
+
+    /// Unit under test: `ScreenTransition::Level` for every level entrance on
+    /// the world map.
+    ///
+    /// Preconditions: real episode-1 data; self-skips otherwise.
+    ///
+    /// Invariants asserted: the entrance's file opens, and the player stands at
+    /// the checkpoint that starts the entrance's level number.
+    #[test]
+    fn every_map_entrance_opens_its_level_at_the_start() {
+        let Some(dir) = real_data_dir() else {
+            eprintln!("skipping map-entrance test; data directory missing");
+            return;
+        };
+        let mut orch = orchestrator_with_handler(Box::new(HighScoreEntryScreen::new(1)));
+        orch.data_dir = DataDirectory::new(dir);
+        orch.cache =
+            AssetCache::load(&orch.data_dir, &episode::JILL1).expect("original assets load");
+        let map = JnFile::from_bytes(orch.read_level_file("MAP.JN1").expect("map reads"))
+            .expect("map parses");
+        let mut entrances = 0;
+        for entrance in map.objects().iter().filter(|obj| obj.object_type() == 12) {
+            let text = entrance
+                .string_index()
+                .and_then(|index| map.strings().get(index))
+                .map_or("", |entry| entry.value());
+            if text.is_empty() || text.starts_with(['*', '#', '!']) {
+                continue;
+            }
+            let number = entrance.counter();
+            orch.enter_level(text, i32::from(number))
+                .unwrap_or_else(|err| panic!("level {number} ({text}): {err}"));
+            let level = JnFile::from_bytes(orch.level_jn_bytes.clone().expect("level is cached"))
+                .expect("level parses");
+            let start = level
+                .objects()
+                .iter()
+                .find(|obj| obj.object_type() == 12 && obj.counter() == number)
+                .unwrap_or_else(|| panic!("level {number} ({text}) has a start"));
+            let player = level.objects().iter().find(|obj| obj.object_type() == 0);
+            let player = player.expect("level has a player");
+            assert_eq!(
+                (player.x(), player.y() + player.height()),
+                (start.x(), start.y() + start.height()),
+                "level {number} ({text})"
+            );
+            entrances += 1;
+        }
+        assert_eq!(entrances, 13);
     }
 }

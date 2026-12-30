@@ -3,9 +3,9 @@
 //! Rust translation of the Java reference `KniveManager` boomerang state
 //! machine (the Java port reuses the bullet object slot for player-spawned
 //! knives via `BulletObjectFactory`). The projectile flies linearly for
-//! [`LAUNCH_END`] ticks, homes toward the player for [`FOLLOW_MAX`] ticks
+//! `LAUNCH_END` ticks, homes toward the player for `FOLLOW_MAX` ticks
 //! (boomerang return), then falls under gravity. Hitting an enemy in any
-//! phase past [`NO_MOVE_NO_HIT`] immediately starts the return phase, so
+//! phase past `NO_MOVE_NO_HIT` immediately starts the return phase, so
 //! the thrown knife snaps back to the player after a kill.
 //!
 //! Wall behaviour mirrors the Java `moveObject*` helpers: during the

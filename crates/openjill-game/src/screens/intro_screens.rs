@@ -2,7 +2,7 @@
 //!
 //! All handlers in this module share the same loaded `JnFile` (INTRO.JN1) and
 //! differ only in the background viewport offset. Each screen auto-advances to
-//! the start menu after [`AUTO_ADVANCE_TICKS`] ticks or when any key is pressed.
+//! the start menu after `AUTO_ADVANCE_TICKS` ticks or when any key is pressed.
 
 use crate::screens::intro_background::render_intro_background;
 use openjill_core::layout::LEVEL_MESSAGE_TICKS;
@@ -18,7 +18,7 @@ const AUTO_ADVANCE_TICKS: u32 = LEVEL_MESSAGE_TICKS;
 ///
 /// Used for the story, credits, ordering-info, and noisemaker screens. All four
 /// render a fixed background viewport from `INTRO.JN1` and return to the start
-/// menu either after [`AUTO_ADVANCE_TICKS`] game ticks or when the player
+/// menu either after `AUTO_ADVANCE_TICKS` game ticks or when the player
 /// presses any key.
 pub struct IntroStaticScreen {
     /// Parsed `INTRO.JN1` data used for background rendering.
@@ -49,7 +49,7 @@ impl IntroStaticScreen {
 
 impl ScreenHandler for IntroStaticScreen {
     /// Renders the viewport and transitions to the start menu on key press or
-    /// after [`AUTO_ADVANCE_TICKS`] ticks.
+    /// after `AUTO_ADVANCE_TICKS` ticks.
     fn tick(&mut self, input: &ActiveInput, _state: &mut RuntimeState) -> TickResult {
         self.ticks = self.ticks.saturating_add(1);
         let commands =

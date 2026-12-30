@@ -2,8 +2,8 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(feature = "editor")]
 use anyhow::Context;
@@ -18,6 +18,7 @@ use openjill_data::jn::JnFile;
 use openjill_data::sha::ShaFile;
 use openjill_data::vcl::VclFile;
 use openjill_data::{DataDirectory, DataDirectoryError};
+use openjill_export::sha::{TilesetColorOutput, layout_tiles};
 use openjill_game::run as run_game;
 use png::{BitDepth, ColorType, Encoder};
 use sha2::{Digest, Sha256};
@@ -963,40 +964,6 @@ struct ShaDumpOutput {
     atlas_rgb_png: Vec<u8>,
 }
 
-/// Intermediate packed SHA atlas containing row-major indexed pixels plus per
-/// tile placements, used to bridge packing logic and PNG encoding.
-struct ShaAtlasImage {
-    /// Atlas width in pixels.
-    width: usize,
-    /// Atlas height in pixels.
-    height: usize,
-    /// Row-major indexed atlas pixels.
-    pixels: Vec<u8>,
-    /// Packed tile placement metadata in parser order.
-    tiles: Vec<ShaAtlasTilePlacement>,
-}
-
-/// Atlas placement metadata for one tile in parser order.
-#[derive(Clone, Copy)]
-struct ShaAtlasTilePlacement {
-    /// Position of the parent tileset inside `ShaFile::tilesets()`.
-    tileset_position: usize,
-    /// Position of the tile inside its parent tileset.
-    tile_position: usize,
-    /// Header entry index for the parent tileset.
-    entry_index: usize,
-    /// Tile image index inside the parent tileset.
-    image_index: usize,
-    /// X coordinate of the tile in the atlas.
-    x: usize,
-    /// Y coordinate of the tile in the atlas.
-    y: usize,
-    /// Tile width in atlas pixels.
-    width: usize,
-    /// Tile height in atlas pixels.
-    height: usize,
-}
-
 /// Builds deterministic SHA metadata and indexed atlas payloads.
 fn sha_dump_output(data_dir: &Path, episode: &Episode) -> Result<ShaDumpOutput> {
     let directory = DataDirectory::new(data_dir.to_path_buf());
@@ -1008,17 +975,28 @@ fn sha_dump_output(data_dir: &Path, episode: &Episode) -> Result<ShaDumpOutput> 
         ..
     } = source;
     let sha = parse_sha_source(bytes, episode)?;
-    let atlas = pack_sha_tiles_row_major(&sha);
-    let palette = Palette::jill_vga();
-    let atlas_indexed_png = encode_grayscale_png(&atlas)?;
-    let atlas_rgb_png = encode_rgb_png(&atlas, &palette)?;
+    let tiles = sha.tilesets().iter().flat_map(|tileset| tileset.tiles());
+    let atlas = layout_tiles(tiles.collect(), SHA_ATLAS_TILE_PADDING);
+    let encode = |output: TilesetColorOutput, color: ColorType| {
+        // RGBA in; keep the first channel for grayscale, the first three for RGB.
+        let pixels: Vec<u8> = atlas
+            .render(&output)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|rgba| rgba[..color.samples()].to_vec())
+            .collect();
+        encode_png(atlas.width, atlas.height, color, &pixels)
+    };
+    let atlas_indexed_png = encode(TilesetColorOutput::Indexed, ColorType::Grayscale)?;
+    let palette = Arc::new(*Palette::jill_vga().entries());
+    let atlas_rgb_png = encode(TilesetColorOutput::Colored { palette }, ColorType::Rgb)?;
 
-    let mut placement_index = 0usize;
+    let mut placements = atlas.tiles.iter();
     let tilesets = sha
         .tilesets()
         .iter()
-        .enumerate()
-        .map(|(tileset_position, tileset)| {
+        .map(|tileset| {
             let color_map = tileset.color_map().map(|entries| {
                 entries
                     .iter()
@@ -1036,17 +1014,10 @@ fn sha_dump_output(data_dir: &Path, episode: &Episode) -> Result<ShaDumpOutput> 
             let tiles = tileset
                 .tiles()
                 .iter()
-                .enumerate()
-                .map(|(tile_position, tile)| {
-                    let placement = atlas
-                        .tiles
-                        .get(placement_index)
+                .map(|tile| {
+                    let placement = placements
+                        .next()
                         .expect("each parsed tile should have an atlas placement");
-                    placement_index += 1;
-                    debug_assert_eq!(placement.tileset_position, tileset_position);
-                    debug_assert_eq!(placement.tile_position, tile_position);
-                    debug_assert_eq!(placement.entry_index, tileset.entry_index());
-                    debug_assert_eq!(placement.image_index, tile.image_index());
                     serde_json::json!({
                         "image_index": tile.image_index(),
                         "source_offset": tile.offset(),
@@ -1056,8 +1027,8 @@ fn sha_dump_output(data_dir: &Path, episode: &Episode) -> Result<ShaDumpOutput> 
                         "indexed_byte_count": tile.indexed_pixels().len(),
                         "atlas_x": placement.x,
                         "atlas_y": placement.y,
-                        "atlas_width": placement.width,
-                        "atlas_height": placement.height,
+                        "atlas_width": usize::from(tile.width()),
+                        "atlas_height": usize::from(tile.height()),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -1120,144 +1091,21 @@ fn sha_dump_output(data_dir: &Path, episode: &Episode) -> Result<ShaDumpOutput> 
     })
 }
 
-/// Packs all parsed SHA tiles into a deterministic row-major indexed atlas.
-fn pack_sha_tiles_row_major(sha: &ShaFile) -> ShaAtlasImage {
-    let tile_count = sha
-        .tilesets()
-        .iter()
-        .map(|tileset| tileset.tiles().len())
-        .sum();
-    if tile_count == 0 {
-        return ShaAtlasImage {
-            width: 1,
-            height: 1,
-            pixels: vec![0],
-            tiles: Vec::new(),
-        };
-    }
-
-    let columns = grid_columns(tile_count);
-    let mut placements = Vec::with_capacity(tile_count);
-    let mut x = 0usize;
-    let mut y = 0usize;
-    let mut row_height = 0usize;
-    let mut row_width = 0usize;
-    let mut atlas_width = 0usize;
-    let mut column_index = 0usize;
-
-    for (tileset_position, tileset) in sha.tilesets().iter().enumerate() {
-        for (tile_position, tile) in tileset.tiles().iter().enumerate() {
-            if column_index == columns {
-                atlas_width = atlas_width.max(row_width);
-                y += row_height + SHA_ATLAS_TILE_PADDING;
-                x = 0;
-                row_height = 0;
-                column_index = 0;
-            }
-
-            let width = usize::from(tile.width());
-            let height = usize::from(tile.height());
-            placements.push(ShaAtlasTilePlacement {
-                tileset_position,
-                tile_position,
-                entry_index: tileset.entry_index(),
-                image_index: tile.image_index(),
-                x,
-                y,
-                width,
-                height,
-            });
-
-            row_height = row_height.max(height);
-            row_width = x + width;
-            x += width + SHA_ATLAS_TILE_PADDING;
-            column_index += 1;
-        }
-    }
-    atlas_width = atlas_width.max(row_width);
-    let atlas_height = y + row_height;
-
-    let mut pixels = vec![0u8; atlas_width * atlas_height];
-    for placement in &placements {
-        let tile = sha.tilesets()[placement.tileset_position].tiles()[placement.tile_position]
-            .indexed_pixels();
-        for row in 0..placement.height {
-            let source_start = row * placement.width;
-            let source_end = source_start + placement.width;
-            let destination_start = (placement.y + row) * atlas_width + placement.x;
-            let destination_end = destination_start + placement.width;
-            pixels[destination_start..destination_end]
-                .copy_from_slice(&tile[source_start..source_end]);
-        }
-    }
-
-    ShaAtlasImage {
-        width: atlas_width,
-        height: atlas_height,
-        pixels,
-        tiles: placements,
-    }
-}
-
-/// Returns the smallest square-grid column count that can hold `tile_count`
-/// tiles in row-major order, i.e. the smallest `n` where `n * n >= tile_count`.
-fn grid_columns(tile_count: usize) -> usize {
-    let mut columns = 1usize;
-    while columns.saturating_mul(columns) < tile_count {
-        columns += 1;
-    }
-    columns
-}
-
-/// Encodes row-major indexed atlas pixels into an 8-bit grayscale PNG byte
-/// vector after validating that atlas dimensions fit in `u32`.
-fn encode_grayscale_png(atlas: &ShaAtlasImage) -> Result<Vec<u8>> {
-    let width = u32::try_from(atlas.width)
+/// Encodes 8-bit pixels as a PNG byte vector.
+fn encode_png(width: usize, height: usize, color: ColorType, pixels: &[u8]) -> Result<Vec<u8>> {
+    let width = u32::try_from(width)
         .map_err(|error| anyhow::anyhow!("atlas width does not fit u32: {error}"))?;
-    let height = u32::try_from(atlas.height)
+    let height = u32::try_from(height)
         .map_err(|error| anyhow::anyhow!("atlas height does not fit u32: {error}"))?;
     let mut output = Vec::new();
-    {
-        let mut encoder = Encoder::new(Cursor::new(&mut output), width, height);
-        encoder.set_color(ColorType::Grayscale);
-        encoder.set_depth(BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|error| anyhow::anyhow!("failed to start PNG encoding: {error}"))?;
-        writer
-            .write_image_data(&atlas.pixels)
-            .map_err(|error| anyhow::anyhow!("failed to encode atlas image: {error}"))?;
-    }
-    Ok(output)
-}
-
-/// Encodes row-major indexed atlas pixels into a 24-bit RGB PNG byte vector by
-/// expanding each pixel through `palette`. Used for human-viewable atlas dumps.
-fn encode_rgb_png(atlas: &ShaAtlasImage, palette: &Palette) -> Result<Vec<u8>> {
-    let width = u32::try_from(atlas.width)
-        .map_err(|error| anyhow::anyhow!("atlas width does not fit u32: {error}"))?;
-    let height = u32::try_from(atlas.height)
-        .map_err(|error| anyhow::anyhow!("atlas height does not fit u32: {error}"))?;
-    let entries = palette.entries();
-    let mut rgb = Vec::with_capacity(atlas.pixels.len() * 3);
-    for &index in &atlas.pixels {
-        let [r, g, b] = entries[index as usize];
-        rgb.push(r);
-        rgb.push(g);
-        rgb.push(b);
-    }
-    let mut output = Vec::new();
-    {
-        let mut encoder = Encoder::new(Cursor::new(&mut output), width, height);
-        encoder.set_color(ColorType::Rgb);
-        encoder.set_depth(BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|error| anyhow::anyhow!("failed to start PNG encoding: {error}"))?;
-        writer
-            .write_image_data(&rgb)
-            .map_err(|error| anyhow::anyhow!("failed to encode atlas image: {error}"))?;
-    }
+    let mut encoder = Encoder::new(&mut output, width, height);
+    encoder.set_color(color);
+    encoder.set_depth(BitDepth::Eight);
+    encoder
+        .write_header()
+        .map_err(|error| anyhow::anyhow!("failed to start PNG encoding: {error}"))?
+        .write_image_data(pixels)
+        .map_err(|error| anyhow::anyhow!("failed to encode atlas image: {error}"))?;
     Ok(output)
 }
 
@@ -1380,35 +1228,9 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Writes JSON through a temporary file and atomically renames it into place.
+/// Writes JSON like [`write_binary_file`].
 fn write_json_file(path: &Path, json: &str, force: bool) -> Result<()> {
-    ensure_output_may_be_written(path, force)?;
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| anyhow::anyhow!("failed to create {}: {error}", parent.display()))?;
-    }
-
-    let tmp_path = path.with_extension(format!(
-        "{}.tmp",
-        path.extension()
-            .and_then(OsStr::to_str)
-            .unwrap_or("openjill")
-    ));
-    fs::write(&tmp_path, json)
-        .map_err(|error| anyhow::anyhow!("failed to write {}: {error}", tmp_path.display()))?;
-    if force && path.exists() {
-        fs::remove_file(path)
-            .map_err(|error| anyhow::anyhow!("failed to replace {}: {error}", path.display()))?;
-    }
-    if let Err(error) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(anyhow::anyhow!(
-            "failed to finalize {}: {error}",
-            path.display()
-        ));
-    }
-    Ok(())
+    write_binary_file(path, json.as_bytes(), force)
 }
 
 /// Writes `bytes` through a temporary sibling file and atomically renames it
@@ -1430,10 +1252,6 @@ fn write_binary_file(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
     ));
     fs::write(&tmp_path, bytes)
         .map_err(|error| anyhow::anyhow!("failed to write {}: {error}", tmp_path.display()))?;
-    if force && path.exists() {
-        fs::remove_file(path)
-            .map_err(|error| anyhow::anyhow!("failed to replace {}: {error}", path.display()))?;
-    }
     if let Err(error) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(anyhow::anyhow!(

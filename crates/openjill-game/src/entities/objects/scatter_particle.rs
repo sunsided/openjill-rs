@@ -24,7 +24,7 @@ use openjill_data::jn::JnObject;
 use crate::asset_cache::AssetCache;
 
 /// Object type routed to [`ScatterParticleEntity::with_velocity`] in
-/// [`crate::screens::level_screen::LevelScreen::spawn_objects`]. Chosen
+/// `crate::screens::level_screen::LevelScreen::spawn_objects`. Chosen
 /// outside the JN object-type range so runtime-only scatter particles
 /// do not collide with any static record handled by `make_object_entity`.
 pub const SCATTER_PARTICLE_TYPE: u8 = 100;

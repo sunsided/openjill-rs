@@ -1,6 +1,5 @@
 //! Asset cache that holds pre-loaded episode game data files.
 
-use openjill_data::cfg::{CfgFile, CfgReadError};
 use openjill_data::dma::{DmaFile, DmaReadError};
 use openjill_data::episode::Episode;
 use openjill_data::jn::{JnFile, JnReadError};
@@ -28,8 +27,6 @@ pub struct AssetCache {
     pub sha: ShaFile,
     /// Parsed episode VCL file ([`Episode::vcl`]) text entries.
     pub vcl: VclFile,
-    /// Parsed episode CFG file ([`Episode::cfg`]) high scores and save slots.
-    pub cfg: CfgFile,
     /// Parsed intro JN file ([`Episode::intro_jn`]) background and object
     /// layers shared across all INTRO-backed screens (start menu, story,
     /// credits, ordering info, and noisemaker).
@@ -45,14 +42,12 @@ impl AssetCache {
         let dma = load_dma(data_dir)?;
         let sha = load_sha(data_dir, episode.sha)?;
         let vcl = load_vcl(data_dir, episode.vcl)?;
-        let cfg = load_cfg(data_dir, episode.cfg, episode.jn_ext)?;
         let intro_jn_file = episode.intro_jn();
         let intro_jn = load_intro_jn(data_dir, &intro_jn_file)?;
         Ok(Self {
             dma,
             sha,
             vcl,
-            cfg,
             intro_jn,
         })
     }
@@ -62,7 +57,7 @@ impl AssetCache {
     /// test cache).
     ///
     /// `tileset_index` matches the `tileSet` field used by Java's
-    /// `object_conf.json` and the `tileset` field on [`RenderCommand::Blit`].
+    /// `object_conf.json` and the `tileset` field on `RenderCommand::Blit`.
     pub fn tileset(&self, tileset_index: u8) -> Option<&openjill_data::sha::ShaTileSet> {
         self.sha
             .tilesets()
@@ -165,24 +160,6 @@ fn load_vcl(data_dir: &DataDirectory, filename: &str) -> Result<VclFile, AssetEr
     })
 }
 
-/// Opens and parses the episode's CFG file with the episode-specific save prefix.
-fn load_cfg(
-    data_dir: &DataDirectory,
-    filename: &str,
-    save_prefix: &str,
-) -> Result<CfgFile, AssetError> {
-    let mut reader = data_dir
-        .open_reader(filename)
-        .map_err(|source| AssetError::Open {
-            filename: filename.into(),
-            source: Box::new(source),
-        })?;
-    CfgFile::parse(&mut reader, save_prefix).map_err(|source| AssetError::Cfg {
-        filename: filename.into(),
-        source: Box::new(source),
-    })
-}
-
 /// Opens and parses the episode's intro JN file.
 fn load_intro_jn(data_dir: &DataDirectory, filename: &str) -> Result<JnFile, AssetError> {
     let mut reader = data_dir
@@ -238,15 +215,6 @@ pub enum AssetError {
         #[source]
         source: Box<VclReadError>,
     },
-    /// Episode CFG parse failed.
-    #[error("failed to parse {filename}: {source}")]
-    Cfg {
-        /// Episode CFG file that failed to parse.
-        filename: Box<str>,
-        /// Underlying parse error.
-        #[source]
-        source: Box<CfgReadError>,
-    },
     /// Intro JN parse failed.
     #[error("failed to parse {filename}: {source}")]
     IntroJn {
@@ -264,18 +232,14 @@ impl AssetCache {
     /// buffers, used by tests that exercise screens and entities without
     /// loading real game files.
     pub(crate) fn synthetic() -> Self {
-        use openjill_data::episode;
         const SHA_HEADER_BYTES: usize = 128 * 4 + 128 * 2;
         const VCL_MIN_BYTES: usize = 400 + 40 * 4 + 40 * 2;
-        const CFG_MIN_BYTES: usize = 10 * 10 + 20 + 10 * 4 + 6 * 12 + 2 + 2 + 6 * 2 + 2 + 2 + 2;
         const JN_MIN_BYTES: usize = 128 * 64 * 2 + 2 + 70;
         Self {
             dma: DmaFile::from_bytes(vec![]).expect("empty DMA should parse"),
             sha: ShaFile::from_bytes(vec![0u8; SHA_HEADER_BYTES])
                 .expect("zero SHA header should parse"),
             vcl: VclFile::from_bytes(vec![0u8; VCL_MIN_BYTES]).expect("zero VCL should parse"),
-            cfg: CfgFile::from_bytes(vec![0u8; CFG_MIN_BYTES], episode::JILL1.jn_ext)
-                .expect("zero CFG should parse"),
             intro_jn: JnFile::from_bytes(vec![0u8; JN_MIN_BYTES]).expect("zero JN should parse"),
         }
     }

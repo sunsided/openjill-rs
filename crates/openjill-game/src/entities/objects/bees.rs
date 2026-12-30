@@ -8,7 +8,7 @@
 //! Movement is driven by the `moveX` / `moveY` speed tables from
 //! `object_conf.json`, indexed by `c = (state + 7) mod 32` (a 32-tick cycle).
 //! Each tick the bee applies its current per-axis speed (snapping at walls via
-//! [`slide_x`]/[`slide_y`]) and then picks the next speed magnitude from the
+//! `slide_x`/`slide_y`) and then picks the next speed magnitude from the
 //! table, signed toward the player.
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 37`.  The render slice

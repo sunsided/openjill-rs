@@ -203,7 +203,7 @@ pub enum PlayerStateKind {
     Jumping,
     /// Climbing on a vine cell.
     Climbing,
-    /// Dying animation; emits `DieRestartLevel` after [`STATECOUNT_MAX_TO_RESTART_GAME`] ticks.
+    /// Dying animation; emits `DieRestartLevel` after `STATECOUNT_MAX_TO_RESTART_GAME` ticks.
     Die,
 }
 
@@ -546,7 +546,7 @@ impl ObjectEntity for PlayerEntity {
     /// Stores the classification for the upcoming `Die` transition and arms
     /// the bullet burst.  The trait's `on_kill` signature lacks a dispatcher
     /// so the actual state mutation and `CreateObject` dispatch run on the
-    /// next [`ObjectEntity::update`] call via [`Self::die_pending`].
+    /// next [`ObjectEntity::update`] call via `Self::die_pending`.
     fn on_kill(&mut self, _damage: i32, death_kind: DeathKind) {
         // Playtest god mode: ignore every kill source so the player never dies.
         if self.invincible {
@@ -574,10 +574,24 @@ impl ObjectEntity for PlayerEntity {
         true
     }
 
-    /// Applies a platform-driven position delta without collision checking.
+    /// Moves with a lift and stands still, unless the player is dying.
+    ///
+    /// Mirrors `messagePlayerMove` from the Java reference; the lift already
+    /// checked that the space is free.
     fn apply_platform_move(&mut self, dx: i32, dy: i32) {
+        if self.is_dead() {
+            return;
+        }
         self.x += dx;
         self.y += dy;
+        self.set_state(PlayerStateKind::Stand);
+        self.x_speed = 0;
+        self.y_speed = 0;
+    }
+
+    /// Returns `true` from the hit that kills the player until the restart.
+    fn is_dead(&self) -> bool {
+        self.die_pending || matches!(self.state, PlayerStateKind::Die)
     }
 
     /// Serializes the live player state back into its origin JN record.
@@ -598,21 +612,6 @@ impl ObjectEntity for PlayerEntity {
         obj.set_info1(self.info1 as i16);
         obj.set_zap_hold(self.zaphold as u16);
         Some(obj)
-    }
-}
-
-impl PlayerEntity {
-    /// Applies a `PlayerMove` delta dispatched by a lift or other moving
-    /// platform.
-    ///
-    /// Called by the level loop when a [`MessageType::PlayerMove`] message
-    /// arrives with a [`MessagePayload::Move`] payload.  The delta is applied
-    /// directly to the player's world position without collision checking,
-    /// matching the Java reference's `AbstractPlayerManager.msgPlayerMove`
-    /// behavior where the lift guarantees the move is within open space.
-    pub fn apply_platform_move(&mut self, dx: i32, dy: i32) {
-        self.x += dx;
-        self.y += dy;
     }
 }
 

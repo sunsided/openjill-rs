@@ -125,8 +125,8 @@ impl FallingSpikeEntity {
 }
 
 impl ObjectEntity for FallingSpikeEntity {
-    /// Drives the fall once armed.  Accelerates `y_speed` by [`FALLING_SPEED`]
-    /// each tick (capped at [`FALLING_SPEED_MAX`]), advances by `y_speed`
+    /// Drives the fall once armed.  Accelerates `y_speed` by `FALLING_SPEED`
+    /// each tick (capped at `FALLING_SPEED_MAX`), advances by `y_speed`
     /// pixels, then flags removal when the floor cell below blocks further
     /// motion (the Java reference's `killme` dispatch after `moveObjectDown`
     /// reports `false`).

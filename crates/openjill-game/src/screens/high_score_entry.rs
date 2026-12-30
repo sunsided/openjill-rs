@@ -65,7 +65,7 @@ impl HighScoreEntryScreen {
         let lines = [
             (String::from("NEW HIGH SCORE!"), FontSize::Big),
             (format!("SCORE: {}", self.score), FontSize::Small),
-            (String::from("ENTER NAME:"), FontSize::Small),
+            (String::from("TYPE NAME + ENTER:"), FontSize::Small),
             (format!("{}_", self.name), FontSize::Small),
         ];
         for (index, (text, font)) in lines.into_iter().enumerate() {
@@ -83,19 +83,10 @@ impl HighScoreEntryScreen {
 
 impl ScreenHandler for HighScoreEntryScreen {
     fn tick(&mut self, input: &ActiveInput, state: &mut RuntimeState) -> TickResult {
-        // Append typed characters (single-tick channel). Only printable ASCII
-        // is accepted - the CFG high-score name field stores printable ASCII,
-        // so other characters would be stripped on persist (leaving an
-        // apparently-non-empty name that saves blank). The field is byte-sized;
-        // ASCII chars are one byte each, so `NAME_MAX` is the character cap too.
-        for ch in &state.text_input {
-            if (ch.is_ascii_graphic() || *ch == ' ') && self.name.len() < NAME_MAX {
-                self.name.push(*ch);
-            }
-        }
+        super::push_typed(&mut self.name, &state.text_input, NAME_MAX);
 
-        let confirm =
-            input.contains(&InputCommand::ThrowItem) || input.contains(&InputCommand::Jump);
+        // Only Enter: Space and Shift map to Jump but are needed for typing.
+        let confirm = input.contains(&InputCommand::Confirm);
         let backspace = input.contains(&InputCommand::PrevInventory);
         let cancel = input.contains(&InputCommand::Pause);
         let active = confirm || backspace || cancel;
@@ -147,7 +138,7 @@ mod tests {
         state.text_input.clear();
 
         let mut confirm = ActiveInput::new();
-        confirm.insert(InputCommand::ThrowItem);
+        confirm.insert(InputCommand::Confirm);
         let result = screen.tick(&confirm, &mut state);
         match result.transition {
             Some(ScreenTransition::RecordHighScore { name, score }) => {
@@ -156,6 +147,21 @@ mod tests {
             }
             other => panic!("expected RecordHighScore, got {other:?}"),
         }
+    }
+
+    /// Unit under test: Shift and Space (both mapped to Jump) while typing.
+    ///
+    /// Invariant asserted: neither one ends the entry.
+    #[test]
+    fn shift_and_space_do_not_confirm() {
+        let mut screen = HighScoreEntryScreen::new(10);
+        let mut state = RuntimeState::new();
+        screen.tick(&ActiveInput::new(), &mut state); // reset debounce
+
+        state.text_input = vec!['A', ' '];
+        let result = screen.tick(&ActiveInput::from([InputCommand::Jump]), &mut state);
+        assert_eq!(result.transition, None);
+        assert_eq!(screen.name, "A ");
     }
 
     /// Unit under test: an entry of only non-ASCII characters (which the CFG
@@ -171,7 +177,7 @@ mod tests {
         state.text_input.clear();
 
         let mut confirm = ActiveInput::new();
-        confirm.insert(InputCommand::ThrowItem);
+        confirm.insert(InputCommand::Confirm);
         match screen.tick(&confirm, &mut state).transition {
             Some(ScreenTransition::RecordHighScore { name, .. }) => assert_eq!(name, "JILL"),
             other => panic!("expected default-name RecordHighScore, got {other:?}"),
@@ -186,7 +192,7 @@ mod tests {
 
         screen.tick(&ActiveInput::new(), &mut state); // reset debounce
         let mut confirm = ActiveInput::new();
-        confirm.insert(InputCommand::ThrowItem);
+        confirm.insert(InputCommand::Confirm);
         let result = screen.tick(&confirm, &mut state);
         match result.transition {
             Some(ScreenTransition::RecordHighScore { name, score }) => {

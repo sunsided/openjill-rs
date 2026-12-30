@@ -128,10 +128,13 @@ inventory[count] (u16), padding to 16 slots, score (u32), 28-byte hole`:
 - `life` <- `RuntimeState::health`.
 - `inventory` <- `RuntimeState::inventory` mapped via `InventoryObject::index()`.
 - `score` <- `RuntimeState::score`.
-- Padding and hole are zeroed on a fresh save (the Java `FileAbstractByte` is
+- **Port extension:** the hole's first bytes store `lives` (byte 0, `0` = not
+  recorded), the number of items beyond the 16 slots (byte 1), and those items,
+  one byte each (from byte 2). See `JnFile::set_save_data`.
+- In the original, padding and hole are zeroed on a fresh save (the Java `FileAbstractByte` is
   zero-initialized and `skipBytes` leaves zeros). `lives` is **not** in the save
   block (the original does not persist it); document the chosen behavior on
-  restore (carry the current `lives`).
+  restore (older saves without recorded lives keep the current `lives`).
 
 ## Risks
 

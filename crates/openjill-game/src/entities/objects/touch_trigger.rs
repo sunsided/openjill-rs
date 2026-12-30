@@ -6,9 +6,8 @@
 //! its link id.  Receivers (e.g. `ToggleWallEntity` from issue 63) inspect
 //! the link id to decide whether the trigger targets them.
 //!
-//! Unlike pickup entities a touch trigger does not remove itself: the player
-//! can pass over it repeatedly to re-fire the linked event, matching the
-//! Java behaviour.
+//! The player can pass over it repeatedly to re-fire the linked event, until a
+//! toggle wall uses the trigger up; both match the Java behaviour.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -33,6 +32,10 @@ pub struct TouchTriggerEntity {
     /// this against their own `counter` to decide whether the trigger targets
     /// them.
     counter: i16,
+    /// `true` when the player touched the trigger this tick.
+    fired: bool,
+    /// `true` once a toggle wall used the trigger up.
+    removed: bool,
     /// The JN object record this entity was built from, re-emitted by
     /// [`ObjectEntity::snapshot`] with the live position written back.  The
     /// authored `counter` (link id) is preserved untouched.
@@ -51,6 +54,8 @@ impl TouchTriggerEntity {
             h,
             origin: item.clone(),
             counter: item.counter(),
+            fired: false,
+            removed: false,
         }
     }
 
@@ -61,7 +66,7 @@ impl TouchTriggerEntity {
 }
 
 impl ObjectEntity for TouchTriggerEntity {
-    /// Touch triggers carry no per-tick state.
+    /// Forgets last tick's touch.
     fn update(
         &mut self,
         _input: &ActiveInput,
@@ -69,6 +74,7 @@ impl ObjectEntity for TouchTriggerEntity {
         _backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
+        self.fired = false;
     }
 
     /// Triggers render no sprite.
@@ -83,6 +89,7 @@ impl ObjectEntity for TouchTriggerEntity {
             MessageType::Trigger,
             MessagePayload::Count(i32::from(self.counter)),
         );
+        self.fired = true;
     }
 
     /// Touch triggers are not damaged by weapons.
@@ -93,12 +100,30 @@ impl ObjectEntity for TouchTriggerEntity {
         Rect::new(self.x, self.y, self.w, self.h)
     }
 
-    /// Snapshots the trigger for a save game (always persisted, position +
-    /// authored link id via the origin).
+    /// Removes the trigger once a toggle wall reacted to its touch, like the
+    /// Java reference does (`ToggleWallManager.toggleWallMessage`).
+    fn trigger_consumed(&mut self, link_id: i32) {
+        if self.fired && link_id == i32::from(self.counter) {
+            self.removed = true;
+        }
+    }
+
+    /// Returns `true` once the trigger is used up.
+    fn should_remove(&self) -> bool {
+        self.removed
+    }
+
+    /// Snapshots the trigger for a save game (position + authored link id via
+    /// the origin).
     fn snapshot(&self) -> Option<JnObject> {
         let mut obj = self.origin.clone();
         obj.set_position(self.x as u16, self.y as u16);
         Some(obj)
+    }
+
+    /// Returns `true`: the object is invisible, so a thrown knife passes it.
+    fn is_decorative(&self) -> bool {
+        true
     }
 }
 
@@ -173,5 +198,22 @@ mod tests {
             !trigger.should_remove(),
             "touch triggers persist across hits"
         );
+    }
+
+    /// Unit under test: `TouchTriggerEntity::trigger_consumed`.
+    ///
+    /// Invariants asserted: only a trigger that fired, and only for its own
+    /// link id, removes itself.
+    #[test]
+    fn consumed_trigger_removes_only_the_one_that_fired() {
+        let cache = AssetCache::synthetic();
+        let mut trigger = TouchTriggerEntity::new(&synthetic_trigger_object(7), &cache);
+        trigger.trigger_consumed(7);
+        assert!(!trigger.should_remove(), "not touched yet");
+        trigger.on_touch(&RuntimeState::new(), &mut MessageDispatcher::new());
+        trigger.trigger_consumed(8);
+        assert!(!trigger.should_remove(), "other link id");
+        trigger.trigger_consumed(7);
+        assert!(trigger.should_remove());
     }
 }

@@ -5,7 +5,7 @@
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 10`, `tile = 0`,
 //! `numberTileSet = 4` (tiles 0-9 total; 0-3 used for walk cycle).
-//! SHA header[10] confirms: 10 tiles, 32×16 px each.
+//! SHA `header[10]` confirms: 10 tiles, 32×16 px each.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
 use openjill_core::{

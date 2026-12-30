@@ -15,8 +15,6 @@ use crate::screen::SoundEvent;
 pub enum MessageType {
     /// Player movement notification.
     PlayerMove,
-    /// Request for the player's current position.
-    PlayerGetPosition,
     /// Inventory item pickup or removal.
     InventoryItem,
     /// Life count change.
@@ -27,8 +25,6 @@ pub enum MessageType {
     StatusBarText,
     /// Generic object event.
     Object,
-    /// Replace an existing object in the active scene.
-    ReplaceObject,
     /// Create a new object in the active scene.
     CreateObject,
     /// Trigger activation.
@@ -41,10 +37,6 @@ pub enum MessageType {
     CheckpointChangeLevelPrevious,
     /// Player died; restart the current level from the beginning.
     DieRestartLevel,
-    /// Display a message box overlay.
-    MessageBox,
-    /// Change the active player character.
-    ChangePlayerCharacter,
     /// Request to play a [`SoundEvent`]; collected by the active screen into its
     /// `TickResult::sound_events` and forwarded to the audio backend.
     PlaySound,
@@ -95,9 +87,10 @@ impl InventoryItemPayload {
 /// | `ChangeLevel` | `CheckpointChangeLevel`, `CheckpointChangeLevelPrevious` |
 /// | `InventoryItem` | `InventoryItem` |
 /// | `Count` | `InventoryLife`, `InventoryPoint`, `Trigger` |
-/// | `Text` | `StatusBarText`, `MessageBox` |
+/// | `Text` | `StatusBarText` |
 /// | `Move` | `PlayerMove` |
 /// | `SpawnAt` | `CreateObject` |
+/// | `SetBackground` | `Background` |
 /// | `None` | `DieRestartLevel` and other stateless messages |
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MessagePayload {
@@ -131,17 +124,19 @@ pub enum MessagePayload {
         /// Vertical velocity in pixels per tick.
         yd: i32,
     },
-    /// Background cell replacement: replace the cell at `(cell_x, cell_y)` with
-    /// a transparent passable cell.
+    /// Background cell replacement: turn the cell at `(cell_x, cell_y)` into the
+    /// tile with DMA map code `map_code`.
     ///
-    /// Dispatched by door entities when they open, so the background cell that
-    /// was physically blocking the player is removed from the grid on the same
-    /// tick the door opens.  Routed via [`MessageType::Background`].
-    ClearBackground {
-        /// Grid X index of the cell to clear.
+    /// Dispatched by doors, toggle walls, and lifts, and applied at the end of
+    /// the same tick.  Mirrors `BackgroundMessage` from the Java reference.
+    /// Routed via [`MessageType::Background`].
+    SetBackground {
+        /// Grid X index of the cell to replace.
         cell_x: i32,
-        /// Grid Y index of the cell to clear.
+        /// Grid Y index of the cell to replace.
         cell_y: i32,
+        /// DMA map code of the new tile.
+        map_code: u16,
     },
     /// A sound cue to play, carried by a [`MessageType::PlaySound`] message.
     Sound(SoundEvent),

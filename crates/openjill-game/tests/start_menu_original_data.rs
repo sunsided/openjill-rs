@@ -7,6 +7,7 @@ use openjill_core::layout::{GAME_AREA_X, GAME_AREA_Y};
 use openjill_core::runtime::RuntimeState;
 use openjill_core::{ActiveInput, InputCommand, ScreenHandler, ScreenTransition};
 use openjill_data::DataDirectory;
+use openjill_data::cfg::CfgFile;
 use openjill_data::episode;
 use openjill_game::asset_cache::AssetCache;
 use openjill_game::screens::start_menu::StartMenuScreen;
@@ -92,7 +93,7 @@ fn start_menu_constructs_and_renders_with_original_data() {
         episode::JILL1.intro_jn(),
         cache.dma.clone(),
         cache.vcl.clone(),
-        cache.cfg.clone(),
+        CfgFile::empty("JN1"),
         &cache.sha,
     );
 
@@ -165,7 +166,7 @@ fn start_menu_constructs_and_renders_with_original_data() {
         episode::JILL1.intro_jn(),
         cache.dma.clone(),
         cache.vcl.clone(),
-        cache.cfg.clone(),
+        CfgFile::empty("JN1"),
         &cache.sha,
     );
     let mut esc = ActiveInput::new();

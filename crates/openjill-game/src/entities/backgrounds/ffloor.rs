@@ -2,9 +2,9 @@
 //!
 //! Mirrors `org.jill.game.entities.back.FFloorBackgroundEntity` from the Java
 //! reference: visually a floor that the player drops through from above when
-//! falling but bumps into from below when jumping up.  [`Self::is_passthrough`]
+//! falling but bumps into from below when jumping up.  `Self::is_passthrough`
 //! returns `true` so the cell does not appear in the standard "is this cell
-//! solid?" probes, while [`Self::blocks_vertical`] reports `true` only for
+//! solid?" probes, while `Self::blocks_vertical` reports `true` only for
 //! upward motion (`player_yd < 0`), turning the cell into a one-way solid for
 //! the player's jump path.  Floor-detection probes use `player_yd > 0` (the
 //! falling convention), where `FFLOOR` correctly reports passable and the
@@ -12,8 +12,8 @@
 
 use openjill_core::{BackgroundEntity, MessageDispatcher, ObjectEntity, RenderCommand};
 
-use crate::asset_cache::AssetCache;
 use crate::entities::backgrounds::standard::StdBackgroundEntity;
+use openjill_data::dma::DmaFile;
 
 /// `FFLOOR` cell handler.
 pub struct FFloorBackground {
@@ -23,9 +23,9 @@ pub struct FFloorBackground {
 
 impl FFloorBackground {
     /// Builds an `FFLOOR` cell from a DMA `map_code`.
-    pub fn for_map_code(map_code: u16, cache: &AssetCache) -> Self {
+    pub fn for_map_code(map_code: u16, dma: &DmaFile) -> Self {
         Self {
-            inner: StdBackgroundEntity::for_map_code(map_code, cache),
+            inner: StdBackgroundEntity::for_map_code(map_code, dma),
         }
     }
 }
@@ -70,5 +70,10 @@ impl BackgroundEntity for FFloorBackground {
     /// `FFLOOR` cells are never stair cells.
     fn is_stair(&self) -> bool {
         false
+    }
+
+    /// Returns the DMA map code of the inner handler.
+    fn dma_map_code(&self) -> Option<u16> {
+        self.inner.dma_map_code()
     }
 }

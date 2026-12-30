@@ -148,10 +148,11 @@ impl ObjectEntity for SkullEntity {
 
     /// Starts the eye animation when a trigger with the matching link id fires
     /// (Java `recieveMessage` TRIGGER: `switch.counter == this.counter`).
-    fn receive_trigger(&mut self, link_id: i32) {
+    fn receive_trigger(&mut self, link_id: i32) -> bool {
         if link_id == self.link_id {
             self.active = true;
         }
+        false
     }
 
     /// Snapshots the skull for a save game (always persisted).

@@ -516,7 +516,7 @@ mod view {
             } else {
                 egui::Color32::from_rgba_unmultiplied(255, 80, 80, 180)
             };
-            painter.circle_stroke(center, radius, egui::Stroke::new(1.5, color));
+            painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, color));
         }
     }
 

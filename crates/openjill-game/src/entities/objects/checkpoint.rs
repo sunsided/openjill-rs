@@ -6,13 +6,13 @@
 //! payload carries the destination level number (the JN `counter` field) and
 //! the matching JN filename (`<counter>.<episode jn ext>`).
 //!
-//! The Java port distinguishes "music control" string entries (`*`, `#`),
-//! "load previous map" entries (`!`), and "destination level" entries (any
-//! other content) via the JN string stack.  This port mirrors only the
-//! map-return path: a leading `!` in the resolved string entry maps the
-//! destination to the world map (`MAP.<jn ext>` filename with
-//! [`MAP_LEVEL`](openjill_core::MAP_LEVEL) as the level number).  Music
-//! control codes are recognised but otherwise ignored.
+//! The JN string entry says what the checkpoint does, as in the Java reference:
+//!
+//! - `!`: return to the world map.
+//! - `*` or `#` (music control), or empty: nothing.  Such a checkpoint only
+//!   marks where the level `counter` starts.
+//! - Anything else: the JN file of level `counter`.  One file can hold several
+//!   levels, e.g. `3.jn1` holds levels 3 and 20.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
@@ -31,63 +31,21 @@ use crate::asset_cache::AssetCache;
 /// and the multi-episode work is scheduled as part of issue 56 follow-ups.
 const EPISODE_JN_EXT: &str = episode::JILL1.jn_ext;
 
-/// Destination kind resolved at construction from the checkpoint's JN string
-/// entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum CheckpointDestination {
-    /// Transition to a numbered level.
-    Level {
-        /// Destination level number (copied from the JN `counter` field).
-        level_number: i32,
-        /// JN filename for the destination level.
-        level_file: String,
-    },
-    /// Transition back to the world map.
-    Map {
-        /// JN filename for the world map.
-        map_file: String,
-    },
-}
-
-impl CheckpointDestination {
-    /// Builds a destination from a JN counter and optional string entry.
-    fn from_jn(counter: i16, string_entry: Option<&str>) -> Self {
-        if string_entry.map(starts_with_map_marker).unwrap_or(false) {
-            Self::Map {
-                map_file: format!("MAP.{EPISODE_JN_EXT}"),
-            }
-        } else {
-            let level_number = i32::from(counter);
-            Self::Level {
-                level_number,
-                level_file: format!("{level_number}.{EPISODE_JN_EXT}"),
-            }
-        }
+/// Resolves the level change a checkpoint causes from its JN `counter` and
+/// string entry, or `None` when touching it does nothing.
+fn resolve_destination(counter: i16, string_entry: Option<&str>) -> Option<ChangeLevelPayload> {
+    let entry = string_entry?;
+    match entry.chars().next()? {
+        '!' => Some(ChangeLevelPayload {
+            level_file: format!("MAP.{EPISODE_JN_EXT}"),
+            level_number: MAP_LEVEL,
+        }),
+        '*' | '#' => None,
+        _ => Some(ChangeLevelPayload {
+            level_file: entry.to_string(),
+            level_number: i32::from(counter),
+        }),
     }
-
-    /// Converts the destination into the [`ChangeLevelPayload`] that the
-    /// checkpoint dispatches on touch.
-    fn into_payload(self) -> ChangeLevelPayload {
-        match self {
-            Self::Level {
-                level_number,
-                level_file,
-            } => ChangeLevelPayload {
-                level_file,
-                level_number,
-            },
-            Self::Map { map_file } => ChangeLevelPayload {
-                level_file: map_file,
-                level_number: MAP_LEVEL,
-            },
-        }
-    }
-}
-
-/// Returns `true` when `value` is a Java-reference "load previous map"
-/// marker, i.e. starts with `!`.
-fn starts_with_map_marker(value: &str) -> bool {
-    value.starts_with('!')
 }
 
 /// Checkpoint object entity.
@@ -107,8 +65,8 @@ pub struct CheckPointEntity {
     h: i32,
     /// Destination level number copied from the JN `counter` field.
     counter: i16,
-    /// Pre-resolved transition destination.
-    destination: CheckpointDestination,
+    /// Level change dispatched on touch, or `None` for a mere start marker.
+    destination: Option<ChangeLevelPayload>,
     /// `true` once the checkpoint has dispatched its transition.
     fired: bool,
     /// The JN object record this entity was built from, re-emitted by
@@ -131,7 +89,7 @@ impl CheckPointEntity {
             w,
             h,
             counter,
-            destination: CheckpointDestination::from_jn(counter, string_entry),
+            destination: resolve_destination(counter, string_entry),
             fired: false,
             origin: item.clone(),
         }
@@ -164,12 +122,14 @@ impl ObjectEntity for CheckPointEntity {
     /// Dispatches the pre-resolved
     /// [`MessageType::CheckpointChangeLevel`] payload and flags the
     /// checkpoint for removal so the level loop does not re-fire it on the
-    /// following tick.
+    /// following tick.  A start marker ignores the touch.
     fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
         if self.fired {
             return;
         }
-        let payload = self.destination.clone().into_payload();
+        let Some(payload) = self.destination.clone() else {
+            return;
+        };
         dispatcher.send(
             MessageType::CheckpointChangeLevel,
             MessagePayload::ChangeLevel(payload),
@@ -206,6 +166,11 @@ impl ObjectEntity for CheckPointEntity {
     /// the level loop can purge it on the same tick.
     fn should_remove(&self) -> bool {
         self.fired
+    }
+
+    /// Returns `true`: the object is invisible, so a thrown knife passes it.
+    fn is_decorative(&self) -> bool {
+        true
     }
 }
 
@@ -256,17 +221,18 @@ mod tests {
     /// Unit under test: [`CheckPointEntity::on_touch`] for a numbered
     /// destination level.
     ///
-    /// Preconditions: the checkpoint record carries `counter = 3` with no
-    /// string entry; a recording handler is subscribed to
+    /// Preconditions: the checkpoint record carries `counter = 20` and the
+    /// string entry `3.jn1`; a recording handler is subscribed to
     /// [`MessageType::CheckpointChangeLevel`].
     ///
     /// Invariants asserted: exactly one [`MessagePayload::ChangeLevel`]
-    /// message is dispatched with `level_number == 3` and
-    /// `level_file == "3.JN1"`; the entity then flags itself for removal.
+    /// message is dispatched with `level_number == 20`
+    /// and `level_file == "3.jn1"`; the entity then flags itself for removal.
     #[test]
     fn on_touch_dispatches_change_level_for_numbered_destination() {
         let cache = AssetCache::synthetic();
-        let mut checkpoint = CheckPointEntity::new(&synthetic_checkpoint_object(3), None, &cache);
+        let mut checkpoint =
+            CheckPointEntity::new(&synthetic_checkpoint_object(20), Some("3.jn1"), &cache);
         let buf: RecordingBuffer = Arc::new(Mutex::new(Vec::new()));
         let mut dispatcher = MessageDispatcher::new();
         dispatcher.subscribe(
@@ -284,8 +250,8 @@ mod tests {
             (
                 MessageType::CheckpointChangeLevel,
                 MessagePayload::ChangeLevel(ChangeLevelPayload {
-                    level_file: String::from("3.JN1"),
-                    level_number: 3,
+                    level_file: String::from("3.jn1"),
+                    level_number: 20,
                 }),
             )
         );
@@ -331,5 +297,16 @@ mod tests {
                 }),
             )
         );
+    }
+
+    /// Unit under test: `resolve_destination` for start markers.
+    ///
+    /// Invariants asserted: music control codes, an empty entry, and a missing
+    /// entry cause no level change.
+    #[test]
+    fn start_markers_have_no_destination() {
+        for entry in [None, Some(""), Some("*zeppelin.ddt"), Some("#")] {
+            assert_eq!(super::resolve_destination(7, entry), None, "{entry:?}");
+        }
     }
 }

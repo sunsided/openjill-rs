@@ -15,8 +15,7 @@ pub mod spike;
 pub mod standard;
 
 use openjill_core::BackgroundEntity;
-
-use crate::asset_cache::AssetCache;
+use openjill_data::dma::DmaFile;
 
 pub use base_tree::BaseTreeBackground;
 pub use ffloor::FFloorBackground;
@@ -27,32 +26,26 @@ pub use kill_water::KillWaterBackground;
 pub use spike::SpikeBackground;
 pub use standard::StdBackgroundEntity;
 
-/// Builds the correct [`BackgroundEntity`] implementation for a DMA cell.
+/// Builds the correct [`BackgroundEntity`] implementation for `map_code`.
 ///
-/// `dma_name` is the trimmed DMA name string (uppercase ASCII, e.g.
-/// `"BASETREE"`).  `map_code` is the masked background map code that selected
-/// the DMA entry, used so a specialised entity that needs to round-trip back
-/// through `DmaFile::get_by_map_code` can do so.  `cache` supplies shared
-/// episode assets (DMA, SHA) required to construct individual entities.
-///
-/// Names that have no specialised entity fall through to
-/// [`StdBackgroundEntity::for_map_code`].
-pub fn make_background_entity(
-    dma_name: &str,
-    map_code: u16,
-    cache: &AssetCache,
-) -> Box<dyn BackgroundEntity> {
+/// The DMA name of `map_code` in `dma` selects the implementation.  Names
+/// without a specialised entity, and codes without a DMA entry, fall through
+/// to [`StdBackgroundEntity::for_map_code`].
+pub fn make_background_entity(map_code: u16, dma: &DmaFile) -> Box<dyn BackgroundEntity> {
+    let dma_name = dma
+        .get_by_map_code(map_code)
+        .map_or("", |entry| entry.name());
     match dma_name {
-        "SPIKE" => Box::new(SpikeBackground::for_map_code(map_code, cache)),
-        "BASETREE" => Box::new(BaseTreeBackground::for_map_code(map_code, cache)),
-        "FFLOOR" => Box::new(FFloorBackground::for_map_code(map_code, cache)),
-        "FROOF" => Box::new(FroofBackground::for_map_code(map_code, cache)),
+        "SPIKE" => Box::new(SpikeBackground::for_map_code(map_code, dma)),
+        "BASETREE" => Box::new(BaseTreeBackground::for_map_code(map_code, dma)),
+        "FFLOOR" => Box::new(FFloorBackground::for_map_code(map_code, dma)),
+        "FROOF" => Box::new(FroofBackground::for_map_code(map_code, dma)),
         "STALACBR" | "STALAGBR" | "WTHORN" | "WTHORN2" => {
-            Box::new(Kill2Background::for_map_code(map_code, cache))
+            Box::new(Kill2Background::for_map_code(map_code, dma))
         }
-        name if is_lava_name(name) => Box::new(KillLavaBackground::for_map_code(map_code, cache)),
-        name if is_water_name(name) => Box::new(KillWaterBackground::for_map_code(map_code, cache)),
-        _ => Box::new(StdBackgroundEntity::for_map_code(map_code, cache)),
+        name if is_lava_name(name) => Box::new(KillLavaBackground::for_map_code(map_code, dma)),
+        name if is_water_name(name) => Box::new(KillWaterBackground::for_map_code(map_code, dma)),
+        _ => Box::new(StdBackgroundEntity::for_map_code(map_code, dma)),
     }
 }
 
@@ -87,7 +80,7 @@ fn is_water_name(name: &str) -> bool {
         return false;
     }
     if rest.len() == 3 {
-        matches!(rest.as_bytes()[2], b'2' | b'3' | b'4')
+        matches!(rest.as_bytes()[2], b'2'..=b'4')
     } else {
         true
     }
@@ -200,7 +193,7 @@ mod tests {
     #[test]
     fn kill_lava_on_player_touch_arms_other_background_kill() {
         let cache = AssetCache::synthetic();
-        let mut cell = KillLavaBackground::for_map_code(0, &cache);
+        let mut cell = KillLavaBackground::for_map_code(0, &cache.dma);
         let mut player = make_player_at(0, 0);
         let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
 
@@ -224,7 +217,7 @@ mod tests {
     #[test]
     fn kill_water_on_player_touch_arms_water_kill() {
         let cache = AssetCache::synthetic();
-        let mut cell = KillWaterBackground::for_map_code(0, &cache);
+        let mut cell = KillWaterBackground::for_map_code(0, &cache.dma);
         let mut player = make_player_at(0, 0);
         let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
 
@@ -241,7 +234,7 @@ mod tests {
     #[test]
     fn spike_on_player_touch_arms_other_background_kill() {
         let cache = AssetCache::synthetic();
-        let mut cell = SpikeBackground::for_map_code(0, &cache);
+        let mut cell = SpikeBackground::for_map_code(0, &cache.dma);
         let mut player = make_player_at(0, 0);
         let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
 
@@ -260,7 +253,7 @@ mod tests {
     #[test]
     fn kill_two_on_player_touch_arms_other_background_kill() {
         let cache = AssetCache::synthetic();
-        let mut cell = Kill2Background::for_map_code(0, &cache);
+        let mut cell = Kill2Background::for_map_code(0, &cache.dma);
         let mut player = make_player_at(0, 0);
         let (mut dispatcher, buffer) = dispatcher_with_die_recorder();
 
@@ -306,7 +299,7 @@ mod tests {
     #[test]
     fn ffloor_reports_is_passthrough() {
         let cache = AssetCache::synthetic();
-        let cell = FFloorBackground::for_map_code(0, &cache);
+        let cell = FFloorBackground::for_map_code(0, &cache.dma);
         assert!(
             cell.is_passthrough(),
             "FFLOOR cells must be passable so the player can drop through"
@@ -320,7 +313,7 @@ mod tests {
     #[test]
     fn froof_reports_is_passthrough() {
         let cache = AssetCache::synthetic();
-        let cell = FroofBackground::for_map_code(0, &cache);
+        let cell = FroofBackground::for_map_code(0, &cache.dma);
         assert!(
             cell.is_passthrough(),
             "FROOF cells must be passable so the player can jump through them"
@@ -335,7 +328,7 @@ mod tests {
     #[test]
     fn ffloor_blocks_only_upward_motion() {
         let cache = AssetCache::synthetic();
-        let cell = FFloorBackground::for_map_code(0, &cache);
+        let cell = FFloorBackground::for_map_code(0, &cache.dma);
         assert!(
             cell.blocks_vertical(-1),
             "FFLOOR must block a rising player so the cell behaves like a floor from below"
@@ -358,7 +351,7 @@ mod tests {
     #[test]
     fn froof_blocks_only_downward_motion() {
         let cache = AssetCache::synthetic();
-        let cell = FroofBackground::for_map_code(0, &cache);
+        let cell = FroofBackground::for_map_code(0, &cache.dma);
         assert!(
             cell.blocks_vertical(1),
             "FROOF must catch a falling player so the cell behaves like a floor"

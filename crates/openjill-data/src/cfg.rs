@@ -292,7 +292,7 @@ impl CfgFile {
     }
 
     /// Inserts a high score keeping the table sorted descending and capped at
-    /// [`HIGH_SCORE_COUNT`], then patches the name/score regions of the source
+    /// `HIGH_SCORE_COUNT`, then patches the name/score regions of the source
     /// bytes.  Mirrors Java `CfgFileImpl.addNewHighScore`.
     pub fn add_high_score(&mut self, name: &str, score: i32) {
         let position = self

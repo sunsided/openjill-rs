@@ -2,12 +2,11 @@
 //!
 //! Placeholder for the second player form Jill adopts after collecting the
 //! Firebird power-up.  Only one player entity is active at a time;
-//! `ChangePlayerCharacter` messages switch between `PlayerEntity` (type 0)
-//! and this entity.
+//! the original switches between `PlayerEntity` (type 0) and this entity.
 //!
 //! Full implementation is deferred to a follow-up issue.  This stub accepts
 //! the type-56 byte from the JN object list so the factory does not fall
-//! through to the warning-emitting [`StubObjectEntity`].
+//! through to the warning-emitting `StubObjectEntity`.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{

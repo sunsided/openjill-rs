@@ -527,7 +527,7 @@ Required tests by child issue (see child issues section):
 - **Projectiles and interactive objects (child 7)**: `BulletEntity` moves
   `xd/yd` px per tick and marks itself for removal after hitting a solid cell;
   `LiftEntity` moves player along with platform by pushing `PlayerMove` message;
-  `SwitchEntity::on_touch` toggles `ToggleWallEntity` visibility.
+  `SwitchEntity` sends a `Trigger` on Up / Down, which flips the `ToggleWallEntity` cells.
 - **Integration (gated by `OPENJILL_DATA_DIR`)**: `LevelScreen` loads episode
   1 level 1; one tick completes without panic; player `bounding_box()` is within
   the level bounds; score starts at `state.score` carry-in value.

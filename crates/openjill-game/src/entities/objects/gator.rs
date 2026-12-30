@@ -13,7 +13,7 @@
 //! Left-facing:  left part = tile `leftTileHead` + frame (tiles 12-15),
 //!               right part = tile `leftTileTail` + frame (tiles 8-11).
 //!
-//! SHA header[39] confirms: 16 tiles, each 32×8 px.
+//! SHA `header[39]` confirms: 16 tiles, each 32×8 px.
 //! Full composite width = 64 px, height = 8 px.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;

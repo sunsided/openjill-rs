@@ -9,8 +9,8 @@
 
 use openjill_core::{BackgroundEntity, MessageDispatcher, ObjectEntity, RenderCommand};
 
-use crate::asset_cache::AssetCache;
 use crate::entities::backgrounds::standard::StdBackgroundEntity;
+use openjill_data::dma::DmaFile;
 
 /// `BASETREE` cell handler.
 pub struct BaseTreeBackground {
@@ -20,9 +20,9 @@ pub struct BaseTreeBackground {
 
 impl BaseTreeBackground {
     /// Builds a `BASETREE` cell from a DMA `map_code`.
-    pub fn for_map_code(map_code: u16, cache: &AssetCache) -> Self {
+    pub fn for_map_code(map_code: u16, dma: &DmaFile) -> Self {
         Self {
-            inner: StdBackgroundEntity::for_map_code(map_code, cache),
+            inner: StdBackgroundEntity::for_map_code(map_code, dma),
         }
     }
 }
@@ -62,5 +62,10 @@ impl BackgroundEntity for BaseTreeBackground {
     /// Vine cells are not stair cells.
     fn is_stair(&self) -> bool {
         false
+    }
+
+    /// Returns the DMA map code of the inner handler.
+    fn dma_map_code(&self) -> Option<u16> {
+        self.inner.dma_map_code()
     }
 }

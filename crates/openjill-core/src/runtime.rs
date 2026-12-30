@@ -81,8 +81,6 @@ pub struct RuntimeState {
     ///
     /// Starts at `defaultLife = 6` from `inventory_conf.json`; maximum is 8.
     pub health: i32,
-    /// Number of gems collected.
-    pub gem_count: i32,
     /// Items currently held in the player's inventory.
     ///
     /// Slot 0 is always the active player-form token (`Jill` at start).
@@ -134,7 +132,6 @@ impl RuntimeState {
             score: 0,
             lives: 3,
             health: 6,
-            gem_count: 0,
             inventory: vec![InventoryObject::Jill],
             invincibility_ticks: 0,
             noise_enabled: true,

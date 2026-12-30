@@ -79,4 +79,9 @@ impl ObjectEntity for HugeLetterTileEntity {
         obj.set_position(self.x as u16, self.y as u16);
         Some(obj)
     }
+
+    /// Returns `true`: the object is invisible, so a thrown knife passes it.
+    fn is_decorative(&self) -> bool {
+        true
+    }
 }

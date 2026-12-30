@@ -2,16 +2,16 @@
 //!
 //! Mirrors `org.jill.game.entities.back.FroofBackgroundEntity` from the Java
 //! reference: visually a ceiling that the player rises through from below but
-//! stands on when falling from above.  [`Self::is_passthrough`] returns `true`
+//! stands on when falling from above.  `Self::is_passthrough` returns `true`
 //! so the generic solidity probes keep treating the cell as open air;
-//! [`Self::blocks_vertical`] then turns the cell into a one-way solid for
+//! `Self::blocks_vertical` then turns the cell into a one-way solid for
 //! falling motion only (`player_yd > 0`), so a falling player lands on top of
 //! the cell instead of sinking through it.
 
 use openjill_core::{BackgroundEntity, MessageDispatcher, ObjectEntity, RenderCommand};
 
-use crate::asset_cache::AssetCache;
 use crate::entities::backgrounds::standard::StdBackgroundEntity;
+use openjill_data::dma::DmaFile;
 
 /// `FROOF` cell handler.
 pub struct FroofBackground {
@@ -21,9 +21,9 @@ pub struct FroofBackground {
 
 impl FroofBackground {
     /// Builds an `FROOF` cell from a DMA `map_code`.
-    pub fn for_map_code(map_code: u16, cache: &AssetCache) -> Self {
+    pub fn for_map_code(map_code: u16, dma: &DmaFile) -> Self {
         Self {
-            inner: StdBackgroundEntity::for_map_code(map_code, cache),
+            inner: StdBackgroundEntity::for_map_code(map_code, dma),
         }
     }
 }
@@ -68,5 +68,10 @@ impl BackgroundEntity for FroofBackground {
     /// `FROOF` cells are never stair cells.
     fn is_stair(&self) -> bool {
         false
+    }
+
+    /// Returns the DMA map code of the inner handler.
+    fn dma_map_code(&self) -> Option<u16> {
+        self.inner.dma_map_code()
     }
 }

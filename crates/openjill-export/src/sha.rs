@@ -19,7 +19,7 @@
 //!   could not be rendered in those lower-colour modes.
 
 use image::{Rgba, RgbaImage};
-use openjill_data::sha::{ShaFile, ShaTileSet};
+use openjill_data::sha::{ShaFile, ShaTile, ShaTileSet};
 use std::sync::Arc;
 
 /// Selects how indexed SHA tiles are turned into export pixels.
@@ -114,6 +114,79 @@ impl Default for AtlasOptions {
     }
 }
 
+/// One tile and its top-left position inside an [`AtlasLayout`].
+#[derive(Clone, Copy, Debug)]
+pub struct AtlasTile<'a> {
+    /// The placed tile.
+    pub tile: &'a ShaTile,
+    /// X coordinate in atlas pixels.
+    pub x: usize,
+    /// Y coordinate in atlas pixels.
+    pub y: usize,
+}
+
+/// Tile positions of a square-ish row-major atlas, built by [`layout_tiles`].
+#[derive(Clone, Debug)]
+pub struct AtlasLayout<'a> {
+    /// Atlas width in pixels, at least 1.
+    pub width: usize,
+    /// Atlas height in pixels, at least 1.
+    pub height: usize,
+    /// Placed tiles in input order.
+    pub tiles: Vec<AtlasTile<'a>>,
+}
+
+impl AtlasLayout<'_> {
+    /// Draws the atlas; pixels not covered by a tile stay transparent black.
+    pub fn render(&self, output: &TilesetColorOutput) -> RgbaImage {
+        let mut image = RgbaImage::new(self.width as u32, self.height as u32);
+        for placed in &self.tiles {
+            // Zero-width tiles have no pixels, so the chunk size is never used.
+            let width = usize::from(placed.tile.width()).max(1);
+            for (row, line) in placed.tile.indexed_pixels().chunks(width).enumerate() {
+                for (col, &index) in line.iter().enumerate() {
+                    image.put_pixel(
+                        (placed.x + col) as u32,
+                        (placed.y + row) as u32,
+                        expand_pixel(index, output),
+                    );
+                }
+            }
+        }
+        image
+    }
+}
+
+/// Places `tiles` in a square-ish row-major grid, `padding` pixels apart.
+pub fn layout_tiles(tiles: Vec<&ShaTile>, padding: usize) -> AtlasLayout<'_> {
+    let columns = grid_columns(tiles.len());
+    let mut placed = Vec::with_capacity(tiles.len());
+    let (mut width, mut height, mut y) = (1, 1, 0);
+    for row in tiles.chunks(columns) {
+        let mut x = 0;
+        let mut row_height = 0;
+        for &tile in row {
+            placed.push(AtlasTile { tile, x, y });
+            let right = x + usize::from(tile.width());
+            width = width.max(right);
+            x = right + padding;
+            row_height = row_height.max(usize::from(tile.height()));
+        }
+        height = height.max(y + row_height);
+        y += row_height + padding;
+    }
+    AtlasLayout {
+        width,
+        height,
+        tiles: placed,
+    }
+}
+
+/// Returns `true` when `tile` has at least one pixel.
+fn has_area(tile: &ShaTile) -> bool {
+    tile.width() > 0 && tile.height() > 0
+}
+
 /// Converts one parsed `*.SHA` tileset into an in-memory RGBA image.
 ///
 /// All tiles in the tileset are laid out in a square-ish row-major grid with
@@ -130,60 +203,8 @@ impl Default for AtlasOptions {
 /// Callers can encode the returned [`RgbaImage`] as PNG via the `image` crate
 /// without any additional PNG dependency.
 pub fn tileset_to_png(tileset: &ShaTileSet, output: TilesetColorOutput) -> RgbaImage {
-    let tiles: Vec<_> = tileset
-        .tiles()
-        .iter()
-        .filter_map(|tile| {
-            let w = usize::from(tile.width());
-            let h = usize::from(tile.height());
-            (w > 0 && h > 0).then_some((tile, w, h))
-        })
-        .collect();
-    if tiles.is_empty() {
-        return one_by_one_transparent_black();
-    }
-
-    let cols = grid_columns(tiles.len());
-
-    // First pass: compute per-tile placement coordinates.
-    let mut placements: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(tiles.len());
-    let mut x = 0usize;
-    let mut y = 0usize;
-    let mut row_height = 0usize;
-    let mut atlas_width = 0usize;
-    let mut col_idx = 0usize;
-
-    for (_, w, h) in &tiles {
-        if col_idx == cols {
-            atlas_width = atlas_width.max(x);
-            y += row_height;
-            x = 0;
-            row_height = 0;
-            col_idx = 0;
-        }
-        placements.push((x, y, *w, *h));
-        row_height = row_height.max(*h);
-        x += *w;
-        col_idx += 1;
-    }
-    atlas_width = atlas_width.max(x);
-    let atlas_height = y + row_height;
-
-    // Second pass: blit pixels into the RGBA image.
-    let mut image = RgbaImage::new(atlas_width as u32, atlas_height as u32);
-
-    for ((px, py, pw, ph), (tile, ..)) in placements.iter().zip(&tiles) {
-        let pixels = tile.indexed_pixels();
-        for row in 0..*ph {
-            for col in 0..*pw {
-                let index = pixels[row * pw + col];
-                let rgba = expand_pixel(index, &output);
-                image.put_pixel((px + col) as u32, (py + row) as u32, rgba);
-            }
-        }
-    }
-
-    image
+    let tiles = tileset.tiles().iter().filter(|tile| has_area(tile));
+    layout_tiles(tiles.collect(), 0).render(&output)
 }
 
 /// Converts all matching tilesets in a parsed `*.SHA` file into one RGBA
@@ -201,67 +222,14 @@ pub fn tileset_to_png(tileset: &ShaTileSet, output: TilesetColorOutput) -> RgbaI
 /// Callers can encode the returned [`RgbaImage`] as PNG via the `image` crate
 /// without any additional PNG dependency.
 pub fn atlas_to_png(sha: &ShaFile, options: &AtlasOptions) -> RgbaImage {
-    // Collect tiles from tilesets that survive both filters.
-    // Tuple layout: (width, height, indexed_pixels).
-    let tiles: Vec<(usize, usize, &[u8])> = sha
+    let tiles = sha
         .tilesets()
         .iter()
         .filter(|ts| tileset_matches_mode(ts, options.mode))
         .filter(|ts| tileset_matches_filter(ts, options.filter))
-        .flat_map(|ts| {
-            ts.tiles().iter().filter_map(|tile| {
-                let w = usize::from(tile.width());
-                let h = usize::from(tile.height());
-                (w > 0 && h > 0).then_some((w, h, tile.indexed_pixels()))
-            })
-        })
-        .collect();
-
-    if tiles.is_empty() {
-        return one_by_one_transparent_black();
-    }
-
-    let cols = grid_columns(tiles.len());
-    let padding = options.padding;
-
-    // First pass: compute per-tile placement coordinates.
-    let mut placements: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(tiles.len());
-    let mut x = 0usize;
-    let mut y = 0usize;
-    let mut row_height = 0usize;
-    let mut atlas_width = 0usize;
-    let mut col_idx = 0usize;
-
-    for (w, h, ..) in &tiles {
-        if col_idx == cols {
-            atlas_width = atlas_width.max(x.saturating_sub(padding));
-            y += row_height + padding;
-            x = 0;
-            row_height = 0;
-            col_idx = 0;
-        }
-        placements.push((x, y, *w, *h));
-        row_height = row_height.max(*h);
-        x += w + padding;
-        col_idx += 1;
-    }
-    atlas_width = atlas_width.max(x.saturating_sub(padding));
-    let atlas_height = y + row_height;
-
-    // Second pass: blit pixels.
-    let mut image = RgbaImage::new(atlas_width as u32, atlas_height as u32);
-
-    for ((px, py, pw, ph), (_, _, pixels)) in placements.iter().zip(&tiles) {
-        for row in 0..*ph {
-            for col in 0..*pw {
-                let index = pixels[row * pw + col];
-                let rgba = expand_pixel(index, &options.output);
-                image.put_pixel((px + col) as u32, (py + row) as u32, rgba);
-            }
-        }
-    }
-
-    image
+        .flat_map(ShaTileSet::tiles)
+        .filter(|tile| has_area(tile));
+    layout_tiles(tiles.collect(), options.padding).render(&options.output)
 }
 
 /// Returns `true` when `tileset` should be included for the given screen mode.
@@ -312,12 +280,6 @@ fn grid_columns(tile_count: usize) -> usize {
         columns += 1;
     }
     columns
-}
-
-fn one_by_one_transparent_black() -> RgbaImage {
-    let mut image = RgbaImage::new(1, 1);
-    image.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
-    image
 }
 
 #[cfg(test)]

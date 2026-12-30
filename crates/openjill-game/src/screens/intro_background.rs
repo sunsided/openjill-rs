@@ -27,8 +27,8 @@ pub fn render_intro_background(
     let world_y = -offset_y;
 
     // Tile coordinate of the first (possibly partially visible) tile column/row.
-    let start_tile_x = div_floor(world_x, BLOCK_SIZE_I);
-    let start_tile_y = div_floor(world_y, BLOCK_SIZE_I);
+    let start_tile_x = world_x.div_euclid(BLOCK_SIZE_I);
+    let start_tile_y = world_y.div_euclid(BLOCK_SIZE_I);
 
     // Sub-tile pixel offset: how many pixels of the first tile are hidden.
     let sub_x = world_x.rem_euclid(BLOCK_SIZE_I);
@@ -71,42 +71,4 @@ pub fn render_intro_background(
         }
     }
     commands
-}
-
-/// Computes signed floor division, equivalent to `floor(value / divisor)`.
-///
-/// Standard Rust integer division truncates toward zero; for negative numerators
-/// this differs from mathematical floor division by one. This function corrects
-/// that so tile coordinates derived from negative world offsets are accurate.
-fn div_floor(value: i32, divisor: i32) -> i32 {
-    let quotient = value / divisor;
-    let remainder = value % divisor;
-    // If the remainder has opposite sign from the divisor, we overshot by one.
-    if remainder != 0 && (remainder < 0) != (divisor < 0) {
-        quotient - 1
-    } else {
-        quotient
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::div_floor;
-
-    /// Unit under test: `div_floor` rounding behavior for positive inputs.
-    #[test]
-    fn div_floor_positive_matches_truncation() {
-        assert_eq!(div_floor(17, 16), 1);
-        assert_eq!(div_floor(16, 16), 1);
-        assert_eq!(div_floor(15, 16), 0);
-        assert_eq!(div_floor(0, 16), 0);
-    }
-
-    /// Unit under test: `div_floor` floors negative inputs toward negative infinity.
-    #[test]
-    fn div_floor_negative_floors_toward_negative_infinity() {
-        assert_eq!(div_floor(-1, 16), -1);
-        assert_eq!(div_floor(-16, 16), -1);
-        assert_eq!(div_floor(-17, 16), -2);
-    }
 }

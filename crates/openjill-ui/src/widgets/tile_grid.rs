@@ -258,7 +258,7 @@ impl<'a> TileGrid<'a> {
                 ui.painter().rect_stroke(
                     tile_rect.shrink(0.5),
                     0.0,
-                    Stroke::new(1.0, Color32::WHITE),
+                    Stroke::new(1.0_f32, Color32::WHITE),
                     StrokeKind::Inside,
                 );
             }
@@ -266,7 +266,7 @@ impl<'a> TileGrid<'a> {
                 ui.painter().rect_stroke(
                     tile_rect.shrink(0.5),
                     0.0,
-                    Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                    Stroke::new(2.0_f32, ui.visuals().selection.stroke.color),
                     StrokeKind::Inside,
                 );
             }

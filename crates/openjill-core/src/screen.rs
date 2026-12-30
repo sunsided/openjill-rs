@@ -121,7 +121,7 @@ pub trait ScreenHandler {
     /// buffer for save and restore operations.
     ///
     /// Returns `None` for screens that do not own the map JN file (the start
-    /// menu, intro screens, and level screens). Only `MapScreen` overrides
+    /// menu, intro screens, and level screens). Only the world map overrides
     /// this method, mirroring the `putCurrentLevelInFileMemory` semantics from
     /// the Java reference for the world-map round-trip.
     fn map_jn_bytes(&self) -> Option<Vec<u8>> {
@@ -173,4 +173,8 @@ pub trait ScreenHandler {
     /// screen transition and after each save. Only `LevelScreen` (which hosts
     /// the control-panel slot picker) overrides this; other screens ignore it.
     fn set_save_slot_names(&mut self, _names: Vec<String>) {}
+
+    /// Shows a short notice from the orchestrator in the message bar, such as
+    /// a failed save. Screens without a message bar ignore it.
+    fn show_status(&mut self, _text: &str) {}
 }

@@ -2272,12 +2272,10 @@ dependencies = [
  "eframe",
  "egui",
  "image",
- "openjill-audio",
  "openjill-core",
  "openjill-data",
  "openjill-export",
  "openjill-game",
- "openjill-render",
  "openjill-ui",
  "png",
  "serde_json",
@@ -2323,7 +2321,6 @@ dependencies = [
  "pollster",
  "serde_json",
  "thiserror 2.0.18",
- "wgpu",
  "winit",
 ]
 

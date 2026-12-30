@@ -11,8 +11,8 @@
 
 use openjill_core::{BackgroundEntity, DeathKind, MessageDispatcher, ObjectEntity, RenderCommand};
 
-use crate::asset_cache::AssetCache;
 use crate::entities::backgrounds::standard::StdBackgroundEntity;
+use openjill_data::dma::DmaFile;
 
 /// Water cell background entity.
 pub struct KillWaterBackground {
@@ -22,9 +22,9 @@ pub struct KillWaterBackground {
 
 impl KillWaterBackground {
     /// Builds a water cell from a DMA `map_code`.
-    pub fn for_map_code(map_code: u16, cache: &AssetCache) -> Self {
+    pub fn for_map_code(map_code: u16, dma: &DmaFile) -> Self {
         Self {
-            inner: StdBackgroundEntity::for_map_code(map_code, cache),
+            inner: StdBackgroundEntity::for_map_code(map_code, dma),
         }
     }
 }
@@ -63,5 +63,10 @@ impl BackgroundEntity for KillWaterBackground {
     /// Inherits the DMA-derived stair flag from the inner handler.
     fn is_stair(&self) -> bool {
         self.inner.is_stair()
+    }
+
+    /// Returns the DMA map code of the inner handler.
+    fn dma_map_code(&self) -> Option<u16> {
+        self.inner.dma_map_code()
     }
 }

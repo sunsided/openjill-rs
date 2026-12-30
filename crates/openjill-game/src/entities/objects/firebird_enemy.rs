@@ -7,7 +7,7 @@
 //! Tileset/tile from `object_conf.json`: `tileSet = 11`, `tile = 0`,
 //! `baseTileNumber = 4`, `turnTileNumber = 1`.
 //! Right-facing: tiles 0-3.  Left-facing: tiles 4-7.
-//! SHA header[11] confirms: 12 tiles, 16×16 px each.
+//! SHA `header[11]` confirms: 12 tiles, 16×16 px each.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
 use openjill_core::{

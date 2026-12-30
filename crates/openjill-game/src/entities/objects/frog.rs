@@ -4,13 +4,13 @@
 //! On floor (`on_floor = true`): counts ticks; after `counterBeforeJump`
 //! ticks launches a gravity arc toward the player.  In air (`on_floor =
 //! false`): slides horizontally (flush against walls, no direction reversal)
-//! and vertically (flush against ceilings/floors via [`slide_y`]), applies
+//! and vertically (flush against ceilings/floors via `slide_y`), applies
 //! gravity (+1 per tick), and lands when a downward slide is fully blocked.
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 63`, `tile = 0`,
 //! `numberTileSet = 6`.  Three tiles per direction (right/left):
 //!   tile 0/3 = on-floor frame, tile 1/4 = airborne frame, tile 2/5 = apex.
-//! SHA header[63] confirms: 6 tiles, 14×10 px each.
+//! SHA `header[63]` confirms: 6 tiles, 14×10 px each.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
 use openjill_core::{

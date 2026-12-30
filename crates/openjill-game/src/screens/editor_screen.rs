@@ -20,6 +20,9 @@
 //! | `O` | Enter object mode (Escape leaves it) |
 //! | Escape | Return to the start menu |
 //!
+//! `Z`, `N`, `L`, and Escape ask before they drop unsaved changes: `Y` drops
+//! them, Escape goes back to the board.
+//!
 //! In **object mode** the cursor + arrows operate on the object layer: `A` adds
 //! an object (type-name prompt), `D` deletes the object under the cursor, `K`
 //! selects it, `M` moves the selected object to the cursor, `P` pastes a copy
@@ -32,6 +35,7 @@
 use crate::entities::objects::object_type_id;
 use crate::saves::RuntimeDir;
 use crate::screens::intro_background::render_intro_background;
+use crate::screens::push_typed;
 use openjill_core::layout::{BLOCK_SIZE_I, GAME_AREA_H, GAME_AREA_W, GAME_AREA_X, GAME_AREA_Y};
 use openjill_core::runtime::RuntimeState;
 use openjill_core::{
@@ -77,6 +81,19 @@ enum EditorMode {
         /// The file name typed so far.
         buffer: String,
     },
+    /// Asking whether `action` may drop the unsaved changes.
+    ConfirmDiscard(DiscardAction),
+}
+
+/// A command that drops the current board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DiscardAction {
+    /// Clear to a new blank board.
+    Clear,
+    /// Open the load prompt.
+    Load,
+    /// Leave the editor.
+    Exit,
 }
 
 /// The in-game level editor screen.
@@ -109,6 +126,9 @@ pub struct EditorScreen {
     /// Writable directory boards are saved to / loaded from (atomic writes +
     /// file-name validation). Never the read-only original data directory.
     levels: RuntimeDir,
+    /// Bytes of the board when it was last created, saved, or loaded; the board
+    /// has unsaved changes when its bytes differ.
+    saved: Vec<u8>,
     /// Last save/load result, shown as a status line until the next prompt.
     status: Option<String>,
 }
@@ -120,6 +140,7 @@ impl EditorScreen {
     pub fn new(board: JnFile, dma: DmaFile, levels: RuntimeDir) -> Self {
         let selected_entry = (!dma.entries().is_empty()).then_some(0);
         Self {
+            saved: board.to_bytes(),
             board,
             dma,
             cursor_x: 0,
@@ -239,15 +260,55 @@ impl EditorScreen {
         }
     }
 
-    /// Replaces the board with a fresh blank one and resets the cursor/camera
-    /// (the `Z` clear / `N` new-board commands).
-    fn clear_board(&mut self) {
-        self.board = JnFile::blank();
+    /// Replaces the board with `board`, which counts as saved, and resets the
+    /// cursor, camera, and object selection.
+    fn replace_board(&mut self, board: JnFile) {
+        self.saved = board.to_bytes();
+        self.board = board;
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.camera_x = 0;
         self.camera_y = 0;
         self.selected_object = None;
+    }
+
+    /// Runs `action`, or asks first when the board has unsaved changes.
+    fn request_discard(&mut self, action: DiscardAction) -> Option<ScreenTransition> {
+        if self.board.to_bytes() == self.saved {
+            return self.discard(action);
+        }
+        self.mode = EditorMode::ConfirmDiscard(action);
+        None
+    }
+
+    /// Runs `action` without asking, returning a transition when it leaves the
+    /// editor.
+    fn discard(&mut self, action: DiscardAction) -> Option<ScreenTransition> {
+        self.mode = EditorMode::Normal;
+        match action {
+            DiscardAction::Clear => self.replace_board(JnFile::blank()),
+            DiscardAction::Load => self.start_prompt(PromptAction::Load),
+            DiscardAction::Exit => return Some(ScreenTransition::StartMenu),
+        }
+        None
+    }
+
+    /// Handles input while asking about unsaved changes.
+    ///
+    /// Only `Y` and Escape react: the key that asked may still be repeating.
+    fn update_confirm_discard(
+        &mut self,
+        action: DiscardAction,
+        pressed: &ActiveInput,
+        typed: &[char],
+    ) -> Option<ScreenTransition> {
+        if typed.contains(&'y') || typed.contains(&'Y') {
+            return self.discard(action);
+        }
+        if pressed.contains(&InputCommand::Pause) {
+            self.mode = EditorMode::Normal;
+        }
+        None
     }
 
     /// Applies the editor's letter-key commands from this tick's typed
@@ -263,9 +324,9 @@ impl EditorScreen {
             match ch.to_ascii_lowercase() {
                 'k' => self.pick_tile(),
                 'h' => self.flood_fill_row(),
-                'z' | 'n' => self.clear_board(),
+                'z' | 'n' => drop(self.request_discard(DiscardAction::Clear)),
                 's' => self.start_prompt(PromptAction::Save),
-                'l' => self.start_prompt(PromptAction::Load),
+                'l' => drop(self.request_discard(DiscardAction::Load)),
                 'o' => self.object_mode = true,
                 _ => continue,
             }
@@ -290,7 +351,7 @@ impl EditorScreen {
     fn confirm_prompt(&mut self) {
         let (action, name) = match &self.mode {
             EditorMode::Prompt { action, buffer } => (*action, buffer.clone()),
-            EditorMode::Normal => return,
+            EditorMode::Normal | EditorMode::ConfirmDiscard(_) => return,
         };
         self.mode = EditorMode::Normal;
         if name.is_empty() {
@@ -307,12 +368,14 @@ impl EditorScreen {
     /// Writes the current board to `name` in the levels directory (atomic write,
     /// validated file name).
     fn save_to(&mut self, name: &str) {
-        self.status = Some(
-            match self.levels.write_atomic(name, &self.board.to_bytes()) {
-                Ok(()) => format!("Saved {name}"),
-                Err(error) => format!("Save failed: {error}"),
-            },
-        );
+        let bytes = self.board.to_bytes();
+        self.status = Some(match self.levels.write_atomic(name, &bytes) {
+            Ok(()) => {
+                self.saved = bytes;
+                format!("Saved {name}")
+            }
+            Err(error) => format!("Save failed: {error}"),
+        });
     }
 
     /// Loads a board named `name` from the levels directory, replacing the
@@ -326,12 +389,7 @@ impl EditorScreen {
             .and_then(|bytes| JnFile::from_bytes(bytes).map_err(|error| error.to_string()))
         {
             Ok(board) => {
-                self.board = board;
-                self.cursor_x = 0;
-                self.cursor_y = 0;
-                self.camera_x = 0;
-                self.camera_y = 0;
-                self.selected_object = None;
+                self.replace_board(board);
                 self.status = Some(format!("Loaded {name}"));
             }
             Err(error) => self.status = Some(format!("Load failed: {error}")),
@@ -343,8 +401,7 @@ impl EditorScreen {
     fn add_object(&mut self, name: &str) {
         match object_type_id(name) {
             Some(type_id) => {
-                let x = (self.cursor_x * BLOCK_SIZE_I as usize) as u16;
-                let y = (self.cursor_y * BLOCK_SIZE_I as usize) as u16;
+                let (x, y) = self.cursor_pixels();
                 let block = BLOCK_SIZE_I as u16;
                 self.board
                     .push_object(JnObject::spawned(type_id, x, y, block, block));
@@ -475,8 +532,8 @@ impl EditorScreen {
         }
     }
 
-    /// Handles input while a file-name prompt is open: Escape cancels, a typed
-    /// Space confirms, Backspace deletes a character, and printable non-path
+    /// Handles input while a file-name prompt is open: Escape cancels, Enter
+    /// or a typed Space confirms, Backspace deletes a character, and printable non-path
     /// characters extend the name (path separators and over-length are ignored).
     ///
     /// Confirm is the typed Space character rather than [`InputCommand::Jump`]:
@@ -487,7 +544,7 @@ impl EditorScreen {
             self.mode = EditorMode::Normal;
             return;
         }
-        if typed.contains(&' ') {
+        if pressed.contains(&InputCommand::Confirm) || typed.contains(&' ') {
             self.confirm_prompt();
             return;
         }
@@ -497,12 +554,13 @@ impl EditorScreen {
             buffer.pop();
         }
         if let EditorMode::Prompt { buffer, .. } = &mut self.mode {
-            for ch in typed {
-                if ch.is_ascii_graphic() && *ch != '/' && *ch != '\\' && buffer.len() < FILENAME_MAX
-                {
-                    buffer.push(*ch);
-                }
-            }
+            // A typed Space confirmed above, so only path separators are left out.
+            let allowed: Vec<char> = typed
+                .iter()
+                .copied()
+                .filter(|ch| !['/', '\\'].contains(ch))
+                .collect();
+            push_typed(buffer, &allowed, FILENAME_MAX);
         }
     }
 
@@ -522,7 +580,7 @@ impl EditorScreen {
         }
 
         if pressed.contains(&InputCommand::Pause) {
-            return Some(ScreenTransition::StartMenu);
+            return self.request_discard(DiscardAction::Exit);
         }
 
         if pressed.contains(&InputCommand::MoveLeft) {
@@ -588,6 +646,7 @@ impl EditorScreen {
                 action: PromptAction::AddObject,
                 buffer,
             } => Some(format!("Add object: {buffer}")),
+            EditorMode::ConfirmDiscard(_) => Some("Unsaved changes! Y=drop ESC=back".to_string()),
             EditorMode::Normal if self.object_mode => Some(match &self.status {
                 Some(status) => format!("OBJECT: {status}"),
                 None => "OBJECT MODE".to_string(),
@@ -683,6 +742,8 @@ impl ScreenHandler for EditorScreen {
         let transition = if matches!(self.mode, EditorMode::Prompt { .. }) {
             self.update_prompt(&pressed, &state.text_input);
             None
+        } else if let EditorMode::ConfirmDiscard(action) = self.mode {
+            self.update_confirm_discard(action, &pressed, &state.text_input)
         } else if self.object_mode {
             self.update_object(&pressed, &state.text_input);
             None
@@ -993,6 +1054,7 @@ mod tests {
         press(&mut screen, InputCommand::MoveRight);
         press(&mut screen, InputCommand::Jump); // paint at (1,0)
         type_char(&mut screen, 'n');
+        type_char(&mut screen, 'y'); // drop the unsaved tile
 
         assert_eq!((screen.cursor_x, screen.cursor_y), (0, 0));
         let reparsed = JnFile::from_bytes(screen.board.to_bytes()).expect("board round-trips");
@@ -1144,6 +1206,7 @@ mod tests {
 
         press(&mut screen, InputCommand::Pause); // leave object mode
         type_char(&mut screen, 'n'); // clear the board (tile mode)
+        type_char(&mut screen, 'y'); // drop the unsaved object
         assert_eq!(screen.selected_object, None);
     }
 
@@ -1192,6 +1255,33 @@ mod tests {
             screen.selected_object,
             Some(1),
             "selection follows the copy"
+        );
+    }
+
+    /// Unit under test: `Z`, `L`, and Escape on a board with unsaved changes.
+    ///
+    /// Invariants asserted: each asks and changes nothing, repeating the key does
+    /// not confirm, Escape goes back to the board, and `Y` confirms.
+    #[test]
+    fn unsaved_changes_are_dropped_only_after_y() {
+        let mut screen = editor(dma_with_codes(&[0x0A]));
+        press(&mut screen, InputCommand::Jump); // paint 0x0A at (0,0)
+        let painted = screen.board.to_bytes();
+
+        for key in ['z', 'l'] {
+            type_string(&mut screen, &key.to_string().repeat(3));
+            assert!(matches!(screen.mode, super::EditorMode::ConfirmDiscard(_)));
+            assert_eq!(press(&mut screen, InputCommand::Pause), None);
+            assert!(matches!(screen.mode, super::EditorMode::Normal));
+            assert_eq!(screen.board.to_bytes(), painted, "{key}");
+        }
+
+        assert_eq!(press(&mut screen, InputCommand::Pause), None, "asks first");
+        let mut state = RuntimeState::new();
+        state.text_input = vec!['y'];
+        assert_eq!(
+            screen.tick(&ActiveInput::new(), &mut state).transition,
+            Some(ScreenTransition::StartMenu)
         );
     }
 }

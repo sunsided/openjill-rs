@@ -7,7 +7,7 @@
 //!
 //! Per-tick logic follows the Java reference's `msgUpdate`:
 //!
-//! 1. Try to advance horizontally by [`X_SPEED_FALL`] in the current
+//! 1. Try to advance horizontally by `X_SPEED_FALL` in the current
 //!    direction.  When the next column is blocked or the floor under the next
 //!    position is missing, reverse direction so the rock keeps rolling on the
 //!    visible platform.
@@ -32,6 +32,7 @@ use openjill_core::{
 use openjill_data::jn::JnObject;
 
 use crate::asset_cache::AssetCache;
+use crate::entities::objects::enemy_shared::{blocked_ahead, floor_under_next};
 
 /// SHA tileset that owns the rolling-rock frames.
 ///
@@ -129,65 +130,12 @@ impl RollingRockEntity {
             origin: item.clone(),
         }
     }
-
-    /// Returns `true` when the cell column ahead of the rock at the rock's
-    /// vertical level overlaps a solid cell.  Mirrors
-    /// `UtilityObjectEntity.giveBlockAtRight` / `giveBlockAtLeft`.
-    fn blocked_ahead(&self, backgrounds: &BackgroundGrid) -> bool {
-        let probe_x = if self.x_speed > 0 {
-            self.x + self.w
-        } else {
-            self.x - 1
-        };
-        let cell_x = probe_x.div_euclid(BLOCK_SIZE_I);
-        if cell_x < 0 || cell_x as usize >= backgrounds.width {
-            return true;
-        }
-        let cell_x = cell_x as usize;
-        let cell_y_top = self.y.div_euclid(BLOCK_SIZE_I).max(0) as usize;
-        let cell_y_bot = (self.y + self.h - 1).div_euclid(BLOCK_SIZE_I).max(0) as usize;
-        let cell_y_bot = cell_y_bot.min(backgrounds.height.saturating_sub(1));
-        for cy in cell_y_top..=cell_y_bot {
-            if let Some(cell) = backgrounds.get(cell_x, cy)
-                && (!cell.is_passthrough() || cell.is_stair())
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Returns `true` when the cell one row below the rock's next position is
-    /// solid (the rock keeps rolling).  Returns `false` when the column ahead
-    /// has no floor (the rock would walk off a cliff), which triggers the
-    /// reverse-direction branch.
-    fn floor_under_next(&self, backgrounds: &BackgroundGrid) -> bool {
-        let probe_x = if self.x_speed > 0 {
-            self.x + self.w
-        } else {
-            self.x - 1
-        };
-        let cell_x = probe_x.div_euclid(BLOCK_SIZE_I);
-        if cell_x < 0 || cell_x as usize >= backgrounds.width {
-            return false;
-        }
-        let cell_x = cell_x as usize;
-        let cell_y = (self.y + self.h).div_euclid(BLOCK_SIZE_I);
-        if cell_y < 0 || cell_y as usize >= backgrounds.height {
-            return false;
-        }
-        let cell_y = cell_y as usize;
-        let Some(cell) = backgrounds.get(cell_x, cell_y) else {
-            return false;
-        };
-        !cell.is_passthrough() || cell.is_stair()
-    }
 }
 
 impl ObjectEntity for RollingRockEntity {
     /// Advances the rock by one tick.  When the path ahead is open and the
     /// floor under the next position holds, the rock advances by
-    /// [`X_SPEED_FALL`] and steps the animation counter through
+    /// `X_SPEED_FALL` and steps the animation counter through
     /// `1..=COUNTER_MOVE_MAX`; otherwise it reverses horizontal direction so
     /// the next tick rolls the rock the other way.
     fn update(
@@ -197,8 +145,8 @@ impl ObjectEntity for RollingRockEntity {
         backgrounds: &BackgroundGrid,
         _dispatcher: &mut MessageDispatcher,
     ) {
-        let blocked = self.blocked_ahead(backgrounds);
-        let supported = self.floor_under_next(backgrounds);
+        let blocked = blocked_ahead(backgrounds, self.x, self.y, self.w, self.h, self.x_speed);
+        let supported = floor_under_next(backgrounds, self.x, self.y, self.w, self.h, self.x_speed);
         if !blocked && supported {
             self.x += self.x_speed;
             if self.counter != COUNTER_FALL {

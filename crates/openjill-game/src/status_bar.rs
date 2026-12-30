@@ -1,7 +1,8 @@
 //! Static VGA status bar render commands and game-area offset helpers.
 
 use openjill_core::layout::{
-    CONTROL_AREA_W, CONTROL_AREA_X, CONTROL_AREA_Y, GAME_AREA_X, GAME_AREA_Y,
+    CONTROL_AREA_W, CONTROL_AREA_X, CONTROL_AREA_Y, GAME_AREA_X, GAME_AREA_Y, MESSAGE_BAR_H,
+    MESSAGE_BAR_Y, SCREEN_WIDTH,
 };
 use openjill_core::{FontSize, RenderCommand};
 use std::sync::LazyLock;
@@ -366,6 +367,53 @@ pub const GAME_AREA_CLIP: openjill_core::ClipRect = openjill_core::ClipRect {
     width: openjill_core::layout::GAME_AREA_W,
     height: openjill_core::layout::GAME_AREA_H,
 };
+
+/// EGA color index used by the in-game status-bar text overlay.
+///
+/// Matches the bright EGA index the level message-box uses for non-title
+/// text; the renderer expands it to the bright variant before drawing.
+const STATUS_BAR_TEXT_COLOR: u8 = 4;
+
+/// Status-bar text X offset inside the message bar in framebuffer pixels.
+///
+/// Two-pixel left margin from the framebuffer origin.  The original
+/// `status_bar_vga.json` `messageBar` entry covers the full screen width
+/// (`x = 0`, `width = 320`) without specifying a text inset, so the value
+/// is a port-side convention picked to match the small 6 × 6 SHA font's
+/// visual padding inside the 12 px bar; later episodes can override it if
+/// the reference layout grows a dedicated key.
+const STATUS_BAR_TEXT_X: i32 = 2;
+
+/// Status-bar text Y offset (relative to [`MESSAGE_BAR_Y`]) in framebuffer
+/// pixels.
+///
+/// Three-pixel top margin centring the 6 px small font inside the
+/// `MESSAGE_BAR_H = 12` band declared by `status_bar_vga.json`'s
+/// `messageBar` entry.  The reference JSON does not pin the text origin
+/// either, so this is a port-side convention matching the visual centring
+/// the original DOS executable produces.
+const STATUS_BAR_TEXT_Y_OFFSET: i32 = 3;
+
+/// Builds the commands that show `text` in the message bar: a fill erasing any
+/// longer previous text, then the text itself.
+pub(crate) fn message_bar_commands(text: &str) -> [RenderCommand; 2] {
+    [
+        RenderCommand::FillRect {
+            x: 0,
+            y: MESSAGE_BAR_Y,
+            width: SCREEN_WIDTH,
+            height: MESSAGE_BAR_H,
+            color: 0,
+        },
+        RenderCommand::DrawText {
+            text: text.to_string(),
+            x: STATUS_BAR_TEXT_X,
+            y: MESSAGE_BAR_Y + STATUS_BAR_TEXT_Y_OFFSET,
+            color_index: STATUS_BAR_TEXT_COLOR,
+            font: FontSize::Small,
+        },
+    ]
+}
 
 #[cfg(test)]
 mod tests {

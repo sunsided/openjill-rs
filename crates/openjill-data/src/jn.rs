@@ -16,6 +16,14 @@ pub const BACKGROUND_MAP_CODE_MASK: u16 = 0x0fff;
 pub const SAVE_INVENTORY_CAPACITY: usize = 16;
 /// Number of unused bytes at the end of the save-data block.
 pub const SAVE_HOLE_LEN: usize = 28;
+/// Hole byte holding the remaining lives. Port extension: the original format
+/// has no field for them. `0` means "not recorded".
+const HOLE_LIVES: usize = 0;
+/// Hole byte counting the items at [`HOLE_OVERFLOW_ITEMS`] (port extension).
+const HOLE_OVERFLOW_COUNT: usize = 1;
+/// First hole byte of the items beyond [`SAVE_INVENTORY_CAPACITY`], one byte
+/// each (port extension).
+const HOLE_OVERFLOW_ITEMS: usize = 2;
 /// Fixed byte length of the save-data block.
 pub const SAVE_DATA_LEN: usize = 70;
 
@@ -307,6 +315,28 @@ pub struct JnSaveData {
 }
 
 impl JnSaveData {
+    /// Returns the lives recorded by [`JnFile::set_save_data`], or `None` for
+    /// saves written before lives were recorded.
+    ///
+    /// Only meaningful for save games: authored level files carry leftover
+    /// bytes in the hole.
+    pub fn lives(&self) -> Option<u8> {
+        self.hole.get(HOLE_LIVES).copied().filter(|&n| n > 0)
+    }
+
+    /// Returns every saved item, including those beyond the original 16 slots.
+    ///
+    /// Only meaningful for save games, like [`Self::lives`].
+    pub fn full_inventory(&self) -> Vec<u16> {
+        let count = self.hole.get(HOLE_OVERFLOW_COUNT).copied().unwrap_or(0);
+        let overflow = self.hole.iter().skip(HOLE_OVERFLOW_ITEMS);
+        self.inventory
+            .iter()
+            .copied()
+            .chain(overflow.take(usize::from(count)).map(|&b| u16::from(b)))
+            .collect()
+    }
+
     /// Returns the displayed level number.
     pub fn level(&self) -> u16 {
         self.level
@@ -520,7 +550,20 @@ impl JnFile {
 
     /// Replaces the object list, e.g. with the live entity snapshots that make
     /// up a save game.
-    pub fn set_objects(&mut self, objects: Vec<JnObject>) {
+    ///
+    /// The string stack is rebuilt from the strings the new objects still own:
+    /// strings link to objects by position, so keeping the string of a dropped
+    /// object would shift every later object onto the wrong text.
+    pub fn set_objects(&mut self, mut objects: Vec<JnObject>) {
+        let mut strings = Vec::new();
+        for object in &mut objects {
+            let owned = object.string_index.and_then(|i| self.strings.get(i));
+            object.string_index = owned.map(|string| {
+                strings.push(string.clone());
+                strings.len() - 1
+            });
+        }
+        self.strings = strings;
         self.objects = objects;
     }
 
@@ -585,7 +628,25 @@ impl JnFile {
     /// [`SAVE_INVENTORY_CAPACITY`]); the remaining inventory slots and the
     /// trailing hole are zero-filled, matching the Java reference's fresh-save
     /// `writeSaveDataInFile` output.  The source byte offset is preserved.
-    pub fn set_save_data(&mut self, level: u16, health: u16, inventory: &[u16], score: u32) {
+    pub fn set_save_data(
+        &mut self,
+        level: u16,
+        health: u16,
+        inventory: &[u16],
+        score: u32,
+        lives: u8,
+    ) {
+        // shortcut: at most 42 items (16 slots + 26 in the hole), raise it if a
+        // level set ever hands out more.
+        let mut hole = vec![0u8; SAVE_HOLE_LEN];
+        hole[HOLE_LIVES] = lives;
+        let mut hole_count = 0u8;
+        let overflow = inventory.iter().skip(SAVE_INVENTORY_CAPACITY);
+        for (slot, &item) in hole[HOLE_OVERFLOW_ITEMS..].iter_mut().zip(overflow) {
+            *slot = item as u8;
+            hole_count += 1;
+        }
+        hole[HOLE_OVERFLOW_COUNT] = hole_count;
         let inventory: Vec<u16> = inventory
             .iter()
             .copied()
@@ -598,7 +659,7 @@ impl JnFile {
             inventory,
             inventory_padding,
             score,
-            hole: vec![0u8; SAVE_HOLE_LEN],
+            hole,
             offset: self.save_data.offset,
         };
     }
@@ -1085,7 +1146,7 @@ mod tests {
         let mut obj = super::JnObject::spawned(9, 100, 50, 16, 16);
         obj.set_counter(7);
         jn.set_objects(vec![obj]);
-        jn.set_save_data(4, 8, &[1, 3, 8], 12_345);
+        jn.set_save_data(4, 8, &[1, 3, 8], 12_345, 2);
 
         let reparsed = JnFile::from_bytes(jn.to_bytes()).expect("re-parse should succeed");
         check!(reparsed.background().map_code(2, 3) == Some(0x0ABC));
@@ -1096,7 +1157,57 @@ mod tests {
         check!(reparsed.save_data().health() == 8);
         check!(reparsed.save_data().inventory() == [1, 3, 8]);
         check!(reparsed.save_data().score() == 12_345);
-        check!(reparsed.save_data().hole().iter().all(|byte| *byte == 0));
+        check!(reparsed.save_data().lives() == Some(2));
+        check!(reparsed.save_data().full_inventory() == [1, 3, 8]);
+    }
+
+    /// Unit under test: [`JnFile::set_save_data`] with more items than the 16
+    /// original slots.
+    ///
+    /// Invariant asserted: every item survives a round-trip, in order.
+    #[test]
+    fn save_data_keeps_items_beyond_the_original_slots() {
+        let items: Vec<u16> = (0..20).map(|i| i % 11).collect();
+        let mut jn = JnFile::blank();
+        jn.set_save_data(1, 6, &items, 0, 3);
+
+        let reparsed = JnFile::from_bytes(jn.to_bytes()).expect("re-parse should succeed");
+        check!(reparsed.save_data().full_inventory() == items);
+    }
+
+    /// Unit under test: [`JnFile::set_objects`] dropping an object that owns a
+    /// string.
+    ///
+    /// Preconditions: three objects own the strings `A`, `B` and `C`; the
+    /// middle one is dropped.
+    ///
+    /// Invariant asserted: the survivors keep their own strings after a
+    /// round-trip instead of sliding onto a neighbour's.
+    #[test]
+    fn set_objects_keeps_strings_with_their_objects() {
+        let mut bytes = base_background();
+        write_u16(&mut bytes, 3);
+        for kind in 1..=3 {
+            write_object(&mut bytes, ObjectFixture::sample(kind, 0, 0, 99));
+        }
+        write_save_data(&mut bytes, 1, 6, &[], 0);
+        for text in [b"A", b"B", b"C"] {
+            write_string(&mut bytes, text);
+        }
+        let mut jn = JnFile::from_bytes(bytes).expect("JN parse should succeed");
+
+        let mut objects = jn.objects().to_vec();
+        objects.remove(1);
+        jn.set_objects(objects);
+
+        let reparsed = JnFile::from_bytes(jn.to_bytes()).expect("re-parse should succeed");
+        let texts: Vec<&str> = reparsed
+            .objects()
+            .iter()
+            .map(|o| reparsed.strings()[o.string_index().expect("owns a string")].value())
+            .collect();
+        check!(texts == ["A", "C"]);
+        check!(reparsed.strings().len() == 2);
     }
 
     /// Unit under test: [`JnFile::push_object`].

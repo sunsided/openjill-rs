@@ -16,7 +16,7 @@ path = "src/main.rs"
 # for the CLI data tools without the GUI viewers.
 default = ["editor-ui"]
 # CLI editor/data-tool subcommands (`openjill <format> extract`, etc.).
-editor = ["dep:openjill-export", "dep:image"]
+editor = ["dep:image"]
 # GUI viewers (`openjill <format> edit|view`); implies `editor`.
 editor-ui = ["editor", "dep:eframe", "dep:egui", "dep:openjill-ui"]
 
@@ -26,13 +26,11 @@ clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 image = { workspace = true, features = ["png"], optional = true }
-openjill-audio = { path = "../openjill-audio" }
 openjill-core = { path = "../openjill-core" }
 openjill-data = { path = "../openjill-data" }
-openjill-export = { path = "../openjill-export", optional = true }
+openjill-export = { path = "../openjill-export" }
 openjill-ui = { path = "../openjill-ui", optional = true }
 openjill-game = { path = "../openjill-game" }
-openjill-render = { path = "../openjill-render" }
 png.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

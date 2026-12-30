@@ -286,6 +286,25 @@ mod tests {
         assert!(!entity.is_checkpoint());
     }
 
+    /// Unit under test: `is_decorative` of invisible objects.
+    ///
+    /// Preconditions: one object each of checkpoint (12), touch trigger (15),
+    /// both text markers (20, 21), huge letter (42) and an unknown type, plus a
+    /// rolling rock (35) as a visible counterpart.
+    ///
+    /// Invariant asserted: thrown knives pass the invisible ones only.
+    #[test]
+    fn invisible_objects_do_not_stop_projectiles() {
+        let cache = AssetCache::synthetic();
+        let passes = |kind| {
+            make_object_entity(kind, &synthetic_object_of_type(kind), None, &cache).is_decorative()
+        };
+        for kind in [12, 15, 20, 21, 42, 99] {
+            assert!(passes(kind), "type {kind}");
+        }
+        assert!(!passes(35));
+    }
+
     /// Unit under test: `make_object_entity` for the checkpoint type id.
     ///
     /// Preconditions: a synthetic JN object record carries `object_type = 12`.
@@ -526,28 +545,6 @@ mod tests {
         }
     }
 
-    /// Unit under test: a toggled [`ToggleWallEntity`] persists its
-    /// passthrough state across a snapshot (it does not reset to solid).
-    #[test]
-    fn toggled_wall_snapshot_persists_passthrough_state() {
-        let cache = AssetCache::synthetic();
-        let mut item = synthetic_object_of_type(26);
-        item.set_position(56, 72);
-        item.set_counter(7); // trigger link id
-
-        let mut wall = make_object_entity(26, &item, None, &cache);
-        wall.receive_trigger(7); // flip solid -> passthrough
-
-        // `state` field 1 == STATE_PASSTHROUGH; restoring it yields a
-        // passthrough wall rather than the authored solid default.
-        let snapshot = wall.snapshot().expect("a toggle wall always persists");
-        assert_eq!(
-            snapshot.state(),
-            1,
-            "toggled-open state must survive a save"
-        );
-    }
-
     /// Unit under test: a fired [`CheckPointEntity`] is not persisted (it is
     /// being reaped after dispatching its transition), exercising the
     /// conditional `None` branch shared by the removable hazards.
@@ -555,7 +552,7 @@ mod tests {
     fn fired_checkpoint_is_not_persisted() {
         let cache = AssetCache::synthetic();
         let item = synthetic_object_of_type(12);
-        let mut checkpoint = make_object_entity(12, &item, None, &cache);
+        let mut checkpoint = make_object_entity(12, &item, Some("!"), &cache);
 
         checkpoint.on_touch(&RuntimeState::new(), &mut MessageDispatcher::new());
 

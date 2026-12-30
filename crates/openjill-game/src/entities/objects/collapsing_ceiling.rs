@@ -100,7 +100,7 @@ impl CollapsingCeilingEntity {
 
 impl ObjectEntity for CollapsingCeilingEntity {
     /// Advances the ceiling.  Once armed, the entity falls
-    /// [`SPEED_FALL`] pixels per tick until the cell directly below is solid,
+    /// `SPEED_FALL` pixels per tick until the cell directly below is solid,
     /// at which point it flags itself for removal (mirrors the Java
     /// reference's `killme` dispatch when `backgroundObject[x][y+1]` is not
     /// `isPlayerThru`).

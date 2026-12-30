@@ -74,12 +74,27 @@ impl RuntimeDir {
     /// `file` must be a simple relative filename so writes stay inside the
     /// runtime directory.
     pub fn write_atomic(&self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        validate_filename(file)?;
+        self.write_all_atomic(&[(file, bytes)])
+    }
+
+    /// Writes several files as one unit: every file is written in full to a
+    /// `.tmp` sibling before the first one is moved into place, so a full disk
+    /// or an unwritable directory leaves all previous files untouched.
+    // shortcut: a crash between two renames can still mix old and new files,
+    // move to one file per slot if that ever happens in practice.
+    fn write_all_atomic(&self, files: &[(&str, &[u8])]) -> io::Result<()> {
+        for (file, _) in files {
+            validate_filename(file)?;
+        }
         std::fs::create_dir_all(&self.root)?;
-        let target = self.root.join(file);
-        let tmp = self.root.join(format!("{file}.tmp"));
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &target)
+        let tmp = |file: &str| self.root.join(format!("{file}.tmp"));
+        for (file, bytes) in files {
+            std::fs::write(tmp(file), bytes)?;
+        }
+        for (file, _) in files {
+            std::fs::rename(tmp(file), self.root.join(file))?;
+        }
+        Ok(())
     }
 }
 
@@ -167,10 +182,26 @@ impl SaveStore {
         original: &DataDirectory,
         episode: &Episode,
     ) -> Result<Self, SaveStoreError> {
-        let cfg = if runtime.exists(episode.cfg) {
-            // Existing runtime config is authoritative; a parse failure here is
-            // surfaced (corrupt local state) rather than silently discarded.
-            CfgFile::from_bytes(runtime.read(episode.cfg)?, episode.jn_ext)?
+        let mut existing = None;
+        let mut may_replace = true;
+        if runtime.exists(episode.cfg) {
+            let bytes = runtime.read(episode.cfg)?;
+            match CfgFile::from_bytes(bytes.clone(), episode.jn_ext) {
+                Ok(cfg) => existing = Some(cfg),
+                Err(err) => {
+                    // A damaged config must not block every later start: keep a
+                    // copy for the player and continue with a fresh one.
+                    let backup = format!("{}.bad", episode.cfg);
+                    eprintln!("openjill-game: {} is damaged: {err}", episode.cfg);
+                    if let Err(err) = runtime.write_atomic(&backup, &bytes) {
+                        eprintln!("openjill-game: could not keep it as {backup}: {err}");
+                        may_replace = false;
+                    }
+                }
+            }
+        }
+        let cfg = if let Some(cfg) = existing {
+            cfg
         } else {
             // Seed: copy the original config when present, else defaults.
             let cfg = match original
@@ -178,13 +209,21 @@ impl SaveStore {
                 .ok()
                 .map(|reader| reader.as_bytes().to_vec())
             {
-                Some(bytes) => CfgFile::from_bytes(bytes, episode.jn_ext)?,
+                Some(bytes) => CfgFile::from_bytes(bytes, episode.jn_ext).unwrap_or_else(|err| {
+                    eprintln!(
+                        "openjill-game: original {} is damaged ({err}); using defaults",
+                        episode.cfg
+                    );
+                    CfgFile::empty(episode.jn_ext)
+                }),
                 None => CfgFile::empty(episode.jn_ext),
             };
             // Persist the seed so the next run reads it; ignore write failures
             // so a non-writable location degrades to in-memory rather than
             // crashing.
-            let _ = runtime.write_atomic(episode.cfg, &cfg.to_bytes());
+            if may_replace {
+                let _ = runtime.write_atomic(episode.cfg, &cfg.to_bytes());
+            }
             cfg
         };
         Ok(Self {
@@ -229,12 +268,15 @@ impl SaveStore {
         level_bytes: &[u8],
     ) -> Result<(), SaveStoreError> {
         self.check_slot(slot)?;
-        self.runtime
-            .write_atomic(&format!("{}SAVEM.{slot}", self.prefix), map_bytes)?;
-        self.runtime
-            .write_atomic(&format!("{}SAVE.{slot}", self.prefix), level_bytes)?;
-        self.cfg.set_save_slot_name(slot, name);
-        self.persist_cfg()
+        let mut cfg = self.cfg.clone();
+        cfg.set_save_slot_name(slot, name);
+        self.runtime.write_all_atomic(&[
+            (&format!("{}SAVEM.{slot}", self.prefix), map_bytes),
+            (&format!("{}SAVE.{slot}", self.prefix), level_bytes),
+            (self.cfg_file, &cfg.to_bytes()),
+        ])?;
+        self.cfg = cfg;
+        Ok(())
     }
 
     /// Reads back a save-game snapshot from `slot` as `(map_bytes, level_bytes)`.
@@ -420,6 +462,60 @@ mod tests {
         std::fs::remove_dir_all(&runtime_root).ok();
     }
 
+    /// Unit under test: [`SaveStore::open_with_runtime`] with a damaged runtime
+    /// config.
+    ///
+    /// Invariants asserted: opening succeeds with defaults and the damaged
+    /// bytes are kept next to it.
+    #[test]
+    fn damaged_runtime_cfg_is_backed_up_and_replaced() {
+        use openjill_data::episode::JILL1;
+
+        let root = unique_temp_root();
+        let dir = RuntimeDir::with_root(&root);
+        dir.write_atomic("JILL1.CFG", b"junk").expect("write");
+
+        let original = DataDirectory::new(unique_temp_root());
+        for _ in 0..2 {
+            SaveStore::open_with_runtime(dir.clone(), &original, &JILL1)
+                .expect("a damaged config must not block the start");
+        }
+        assert_eq!(dir.read("JILL1.CFG.bad").expect("backup"), b"junk");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Unit under test: [`SaveStore::save_game`] when one file cannot be written.
+    ///
+    /// Preconditions: slot 0 holds a save; a directory blocks the temporary
+    /// name of the level half.
+    ///
+    /// Invariant asserted: the save fails and the old save and slot name stay
+    /// complete.
+    #[test]
+    fn failed_save_keeps_the_previous_save() {
+        use openjill_data::episode::JILL1;
+
+        let root = unique_temp_root();
+        let mut store = SaveStore::open_with_runtime(
+            RuntimeDir::with_root(&root),
+            &DataDirectory::new(unique_temp_root()),
+            &JILL1,
+        )
+        .expect("open seeds defaults");
+        store.save_game(0, "OLD", b"MAP", b"LEVEL").expect("save");
+        std::fs::create_dir(root.join("JN1SAVE.0.tmp")).unwrap();
+
+        assert!(store.save_game(0, "NEW", b"MAP2", b"LEVEL2").is_err());
+        assert_eq!(store.save_slots()[0].name(), "OLD");
+        assert_eq!(
+            store.load_game(0).expect("load"),
+            (b"MAP".to_vec(), b"LEVEL".to_vec())
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// Unit under test: [`SaveStore::open`] seeding from an existing original
     /// `JILL1.CFG` and persisting the seed to the runtime directory.
     #[test]
@@ -449,5 +545,27 @@ mod tests {
 
         std::fs::remove_dir_all(&original_root).ok();
         std::fs::remove_dir_all(&runtime_root).ok();
+    }
+
+    /// Unit under test: [`SaveStore::open_with_runtime`] with a damaged original
+    /// config and no runtime config.
+    ///
+    /// Invariant asserted: the store opens with an empty high-score table.
+    #[test]
+    fn damaged_original_config_falls_back_to_defaults() {
+        let root = unique_temp_root();
+        let original = root.join("original");
+        std::fs::create_dir_all(&original).expect("create data dir");
+        std::fs::write(original.join("JILL1.CFG"), b"short").expect("write config");
+
+        let store = SaveStore::open_with_runtime(
+            RuntimeDir::with_root(root.join("state")),
+            &DataDirectory::new(&original),
+            &openjill_data::episode::JILL1,
+        )
+        .expect("a damaged original config must not block the start");
+        assert!(store.high_scores().iter().all(|entry| entry.score() == 0));
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

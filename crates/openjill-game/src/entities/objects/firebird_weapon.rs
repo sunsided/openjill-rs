@@ -7,7 +7,7 @@
 //! Full implementation is deferred until the Firebird player form and
 //! enemy data are verified against the original episode 1 data.  This stub
 //! accepts the type-62 byte from the JN object list so the factory does not
-//! fall through to the warning-emitting [`StubObjectEntity`].
+//! fall through to the warning-emitting `StubObjectEntity`.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{

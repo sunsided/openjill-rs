@@ -100,9 +100,10 @@ impl ObjectEntity for LockedDoorEntity {
                 for cy in (self.y.div_euclid(BLOCK_SIZE_I))..=cy_end {
                     dispatcher.send(
                         MessageType::Background,
-                        MessagePayload::ClearBackground {
+                        MessagePayload::SetBackground {
                             cell_x: cx,
                             cell_y: cy,
+                            map_code: open_cell_code(backgrounds, cx, cy),
                         },
                     );
                 }
@@ -118,6 +119,11 @@ impl ObjectEntity for LockedDoorEntity {
                 MessagePayload::Text(lock_message(required_key).to_string()),
             );
         }
+    }
+
+    /// Always active: the trigger can be far away from the door.
+    fn always_active(&self) -> bool {
+        true
     }
 
     /// Door sprite is rendered by the background layer; the object entity
@@ -158,11 +164,32 @@ impl ObjectEntity for LockedDoorEntity {
     /// Arms the door when a `Trigger` message with the matching link identifier
     /// arrives.  The actual inventory check and background clearing happen in
     /// [`Self::update`] on the following tick.
-    fn receive_trigger(&mut self, link_id: i32) {
+    fn receive_trigger(&mut self, link_id: i32) -> bool {
         if link_id == self.counter {
             self.triggered = true;
         }
+        false
     }
+}
+
+/// Returns the map code that fills an opened door cell: the first passable
+/// neighbour in the order left, right, up, else the cell below.
+///
+/// Mirrors `LockedDoorManager.replaceBackground` from the Java reference.
+/// Falls back to `0` (open air) when the neighbour has no map code.
+fn open_cell_code(backgrounds: &BackgroundGrid, cell_x: i32, cell_y: i32) -> u16 {
+    let cell = |x: i32, y: i32| backgrounds.get(usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+    [
+        cell(cell_x - 1, cell_y),
+        cell(cell_x + 1, cell_y),
+        cell(cell_x, cell_y - 1),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|neighbour| neighbour.is_passthrough())
+    .or_else(|| cell(cell_x, cell_y + 1))
+    .and_then(|neighbour| neighbour.dma_map_code())
+    .unwrap_or(0)
 }
 
 /// Resolves a DMA map code to the inventory item the door requires.
@@ -267,7 +294,7 @@ mod tests {
     /// inventory contains the required gem (MAPDOOR, map_code=190).
     ///
     /// Invariants asserted: `update` dispatches `InventoryItem(Gem, remove)`,
-    /// `Background(ClearBackground{0,0})`, and `StatusBarText("THE GATE OPENS")`;
+    /// `Background(SetBackground)` with open air (no neighbours), and `StatusBarText("THE GATE OPENS")`;
     /// the door flags itself for removal.
     #[test]
     fn trigger_opens_mapdoor_when_gem_present() {
@@ -308,6 +335,17 @@ mod tests {
                 .any(|(t, p)| *t == MessageType::StatusBarText
                     && *p == MessagePayload::Text("THE GATE OPENS".to_string())),
             "should dispatch status bar text"
+        );
+        assert!(
+            received.contains(&(
+                MessageType::Background,
+                MessagePayload::SetBackground {
+                    cell_x: 0,
+                    cell_y: 0,
+                    map_code: 0,
+                }
+            )),
+            "should replace the door cell"
         );
         assert!(door.should_remove(), "door should be flagged for removal");
     }

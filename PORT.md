@@ -1,8 +1,7 @@
 # OpenJill Rust Port Plan
 
-This repository currently contains the upstream OpenJill Java/Maven source. The
-Rust port should keep that source as reference material while introducing a
-Cargo workspace beside it. The first milestone is a data-faithful Jill of the
+This repository started from the upstream OpenJill Java/Maven source, which has
+since been removed; the Rust port lives in a Cargo workspace. The first milestone is a data-faithful Jill of the
 Jungle episode 1 runtime; trilogy support should come from generalizing the file
 loaders after episode 1 works.
 
@@ -16,8 +15,10 @@ loaders after episode 1 works.
   into small crates so the engine can be tested without a windowing backend.
 - Use a modern Rust runtime stack: `wgpu` for rendering, `winit` for windowing
   and input, and `rodio` for audio.
-- Preserve the Java OpenJill modules as reference until each area has Rust
-  parity and tests.
+- The Java OpenJill code is the reference for game behavior. It was removed
+  from the tree in commit `c05c673`; list it with
+  `git ls-tree -r --name-only c05c673^` and read a file with
+  `git show c05c673^:<path>`.
 
 ## Baseline Delivery Target
 

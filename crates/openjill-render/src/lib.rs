@@ -39,7 +39,7 @@ const GAME_ASPECT_RATIO: f32 = FRAMEBUFFER_WIDTH as f32 / FRAMEBUFFER_HEIGHT as 
 /// 2 bits per pixel for Jill's `JILL1.SHA` fonts), with the maximum-value
 /// pixel acting as the transparent background and the lower values (`1`, `2`
 /// for `bit_depth == 2`) acting as solid / anti-aliased foreground.  To keep
-/// the [`draw_text_indexed`] / [`draw_text_colorized_indexed`] hot loops
+/// the [`draw_text_colorized_indexed`] hot loop
 /// simple, the decoder normalises every glyph's background pixels to this
 /// sentinel.  Any non-sentinel pixel writes the requested color index.
 const FONT_GLYPH_TRANSPARENT_PIXEL: u8 = 0;
@@ -58,7 +58,7 @@ const TEXT_COLOR_BRIGHT_SHIFT: u8 = 8;
 /// (`COLOR_WHITE + BACK_COLOR_SHIFT = 15`).
 const BRIGHT_EGA_MAX: u8 = 15;
 
-/// Decoded SHA font glyph tiles used by [`Presenter::draw_text`].
+/// Decoded SHA font glyph tiles used for [`RenderCommand::DrawText`].
 ///
 /// Construct this wrapper with [`ShaFontTiles::from_tileset`] after loading a
 /// font tileset from `JILL1.SHA`.
@@ -531,44 +531,6 @@ impl Presenter {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
-    /// Clears the indexed framebuffer to one palette index.
-    pub fn clear(&mut self, color_index: u8) {
-        self.framebuffer.fill(color_index);
-    }
-
-    /// Blits a row-major indexed image into the framebuffer with clipping and optional transparency.
-    pub fn blit(
-        &mut self,
-        src: &[u8],
-        src_width: u16,
-        src_height: u16,
-        dst_x: i32,
-        dst_y: i32,
-        opaque: bool,
-    ) {
-        blit_indexed(
-            &mut self.framebuffer,
-            src,
-            src_width,
-            src_height,
-            dst_x,
-            dst_y,
-            opaque,
-            None,
-        );
-    }
-
-    /// Draws one text string by blitting SHA font glyph tiles left-to-right.
-    ///
-    /// The first glyph is rendered at `(x, y)` using top-left framebuffer
-    /// coordinates; each subsequent glyph advances by the previous glyph width.
-    /// Printable ASCII characters (`' '` through `'~'`) map directly to SHA
-    /// glyph index `c - 32`. Tabs, newlines, and out-of-range characters are
-    /// replaced by the space glyph.
-    pub fn draw_text(&mut self, text: &str, x: i32, y: i32, font: &ShaFontTiles) {
-        draw_text_indexed(&mut self.framebuffer, text, x, y, font);
-    }
-
     /// Expands the indexed framebuffer to RGBA, uploads it, and presents one frame.
     pub fn present(&mut self, palette: &Palette) -> Result<(), PresenterError> {
         self.frame_painter
@@ -662,7 +624,10 @@ fn expand_indexed_framebuffer(framebuffer: &[u8], rgba_buffer: &mut [u8], palett
 /// bytes.
 pub fn expand_indexed_pixels(indexed_pixels: &[u8], rgba_buffer: &mut [u8], palette: &Palette) {
     assert_eq!(rgba_buffer.len(), indexed_pixels.len() * 4);
-    for (source, destination) in indexed_pixels.iter().zip(rgba_buffer.chunks_exact_mut(4)) {
+    for (source, destination) in indexed_pixels
+        .iter()
+        .zip(rgba_buffer.as_chunks_mut::<4>().0)
+    {
         destination.copy_from_slice(&palette.rgba(*source));
     }
 }
@@ -724,37 +689,11 @@ fn blit_indexed(
     }
 }
 
-/// Draws text by blitting glyph tiles into a 320x200 indexed framebuffer.
-///
-/// `framebuffer` must contain exactly one byte per pixel in row-major
-/// `y * 320 + x` order. `x`/`y` are top-left destination coordinates for the
-/// first glyph, and each glyph advances the text cursor by its width. Character
-/// lookup follows printable ASCII index `c - 32`, with unsupported characters
-/// replaced by the space glyph. When the font has no glyphs, drawing is a no-op.
-fn draw_text_indexed(framebuffer: &mut [u8], text: &str, x: i32, y: i32, font: &ShaFontTiles) {
-    let mut cursor_x = x;
-    for character in text.chars() {
-        let Some(glyph) = font.glyph_for_character(character) else {
-            continue;
-        };
-        blit_indexed(
-            framebuffer,
-            &glyph.pixels,
-            u16::from(glyph.width),
-            u16::from(glyph.height),
-            cursor_x,
-            y,
-            false,
-            None,
-        );
-        cursor_x += i32::from(glyph.width);
-    }
-}
-
 /// Draws text as a glyph mask filled with one palette index.
 ///
-/// Non-zero glyph pixels write `color_index`; zero glyph pixels remain transparent. Character
-/// lookup and cursor advancement match [`draw_text_indexed`].
+/// `x`/`y` are top-left coordinates of the first glyph; each glyph advances the
+/// cursor by its width. Non-zero glyph pixels write `color_index`; zero glyph
+/// pixels remain transparent.
 fn draw_text_colorized_indexed(
     framebuffer: &mut [u8],
     text: &str,
@@ -1061,8 +1000,8 @@ mod tests {
     use super::{
         FRAMEBUFFER_HEIGHT, FRAMEBUFFER_PIXELS, FRAMEBUFFER_WIDTH, RGBA_BUFFER_BYTES, ShaFontTiles,
         TileDecodeError, blit_indexed, calculate_present_scale, clamp_surface_size,
-        draw_text_colorized_indexed, draw_text_indexed, execute_commands_on_framebuffer,
-        expand_indexed_framebuffer, fill_rect_indexed, select_surface_format,
+        draw_text_colorized_indexed, execute_commands_on_framebuffer, expand_indexed_framebuffer,
+        fill_rect_indexed, select_surface_format,
     };
     use openjill_core::{FontSize, Palette, RenderCommand};
     use openjill_data::sha::ShaFile;
@@ -1246,33 +1185,7 @@ mod tests {
         assert_eq!(error, TileDecodeError::NotFontTileset { tileset_index: 0 });
     }
 
-    /// Unit under test: glyph placement in `draw_text_indexed`.
-    ///
-    /// Preconditions: a synthetic font carries 128 glyphs indexed by raw
-    /// ASCII codepoint, with the `!` slot (codepoint 33) holding a 2x1
-    /// glyph and every other slot a 1x1 transparent placeholder; the
-    /// framebuffer starts at all zeroes.
-    ///
-    /// Invariants asserted: drawing `"!"` writes exactly that glyph's
-    /// pixels at the requested X/Y origin, proving the character-to-glyph
-    /// lookup uses the raw ASCII codepoint and the blit destination math
-    /// is correct.
-    #[test]
-    fn draw_text_indexed_blits_single_character_at_expected_offset() {
-        let mut tiles = ascii_indexed_glyph_table();
-        tiles[usize::from(b'!')] = (2, 1, 0, vec![9_u8, 8]);
-        let sha = parse_synthetic_sha_with_owned_font_tiles(&tiles);
-        let font = ShaFontTiles::from_tileset(&sha.tilesets()[0])
-            .expect("font tileset should decode successfully");
-        let mut framebuffer = [0_u8; FRAMEBUFFER_PIXELS];
-
-        draw_text_indexed(&mut framebuffer, "!", 10, 3, &font);
-
-        assert_eq!(framebuffer[3 * FRAMEBUFFER_WIDTH + 10], 9);
-        assert_eq!(framebuffer[3 * FRAMEBUFFER_WIDTH + 11], 8);
-    }
-
-    /// Unit under test: unsupported-character fallback in `draw_text_indexed`.
+    /// Unit under test: unsupported-character fallback in `draw_text_colorized_indexed`.
     ///
     /// Preconditions: a synthetic font carries 128 glyphs indexed by raw
     /// ASCII codepoint, with the space slot (codepoint 32) holding a single
@@ -1283,7 +1196,7 @@ mod tests {
     /// the space glyph, so both draws write the space glyph pixel value at
     /// the corresponding destination.
     #[test]
-    fn draw_text_indexed_replaces_unsupported_characters_with_space_glyph() {
+    fn draw_text_colorized_indexed_replaces_unsupported_characters_with_space_glyph() {
         let mut tiles = ascii_indexed_glyph_table();
         tiles[usize::from(b' ')] = (1, 1, 0, vec![7_u8]);
         let sha = parse_synthetic_sha_with_owned_font_tiles(&tiles);
@@ -1291,7 +1204,7 @@ mod tests {
             .expect("font tileset should decode successfully");
         let mut framebuffer = [0_u8; FRAMEBUFFER_PIXELS];
 
-        draw_text_indexed(&mut framebuffer, "\né", 2, 4, &font);
+        draw_text_colorized_indexed(&mut framebuffer, "\né", 2, 4, &font, 7);
 
         assert_eq!(framebuffer[4 * FRAMEBUFFER_WIDTH + 2], 7);
         assert_eq!(framebuffer[4 * FRAMEBUFFER_WIDTH + 3], 7);

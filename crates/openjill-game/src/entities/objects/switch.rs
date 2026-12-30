@@ -3,168 +3,132 @@
 //! Rust translation of `SwitchManager` from the Java reference
 //! (`open-jill-object-background`).
 //!
-//! When the player's bounding box overlaps the switch, `on_touch` dispatches a
-//! [`MessageType::Trigger`] message carrying the switch's link identifier
-//! (stored in the JN `counter` field).  Any [`ToggleWallEntity`] with the same
-//! link identifier will toggle its solid / passthrough state in response.
+//! While the player overlaps the switch, Up turns it off (state 0) and Down
+//! turns it on (state 1).  Each change dispatches one [`MessageType::Trigger`]
+//! message carrying the switch's link identifier (the JN `counter` field) to
+//! toggle walls and doors.
 //!
-//! Unlike pickup entities, the switch does not remove itself after activation;
-//! the player can re-trigger it on every overlapping tick.
+//! The Java reference deletes the switch after it moved a wall.  The port keeps
+//! it, so the player can flip the wall back.
 
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload, MessageType,
-    ObjectEntity, Rect, RenderCommand, RuntimeState,
+    ActiveInput, BackgroundGrid, DeathKind, InputCommand, MessageDispatcher, MessagePayload,
+    MessageType, ObjectEntity, Rect, RenderCommand, RuntimeState,
 };
 use openjill_data::jn::JnObject;
 
 use crate::asset_cache::AssetCache;
 
+/// JN `state` value of a switch that is off (Up pressed last).
+const SWITCH_OFF: i16 = 0;
+/// JN `state` value of a switch that is on (Down pressed last).
+const SWITCH_ON: i16 = 1;
+/// SHA tileset of the switch pictures (`object_conf.json` `SwitchManager`).
+const TILESET_INDEX: u8 = 60;
+/// Hint shown when the player first touches the switch.
+const HINT: &str = "Press UP/DOWN to toggle switch";
+
 /// Switch entity.
 pub struct SwitchEntity {
-    /// World X position in pixels.
-    x: i32,
-    /// World Y position in pixels.
-    y: i32,
-    /// Bounding box width in pixels.
-    w: i32,
-    /// Bounding box height in pixels.
-    h: i32,
-    /// Link identifier used to target the matching [`ToggleWallEntity`].
-    ///
-    /// Copied from the JN `counter` field; receivers compare this value
-    /// against their own `counter` to decide whether the trigger applies.
+    /// Bounding box in world pixels.
+    bbox: Rect,
+    /// Link identifier used to target the matching receivers.
     link_id: i32,
+    /// Current position: [`SWITCH_OFF`] or [`SWITCH_ON`].
+    state: i16,
+    /// `true` while the player overlaps the switch.
+    player_near: bool,
+    /// `true` once [`HINT`] was shown.
+    hint_shown: bool,
     /// The JN object record this entity was built from, re-emitted by
-    /// [`ObjectEntity::snapshot`] with the live position written back.  The
-    /// authored `counter` (link id) is preserved untouched.
+    /// [`ObjectEntity::snapshot`] with the live state written back.
     origin: JnObject,
 }
 
 impl SwitchEntity {
     /// Builds a switch entity from a JN object record.
     pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
-        let w = i32::from(item.width()).max(BLOCK_SIZE_I);
-        let h = i32::from(item.height()).max(BLOCK_SIZE_I);
         Self {
-            x: i32::from(item.x()),
-            y: i32::from(item.y()),
-            w,
-            h,
+            bbox: Rect::new(
+                i32::from(item.x()),
+                i32::from(item.y()),
+                i32::from(item.width()).max(BLOCK_SIZE_I),
+                i32::from(item.height()).max(BLOCK_SIZE_I),
+            ),
             link_id: i32::from(item.counter()),
+            state: item.state(),
+            player_near: false,
+            hint_shown: false,
             origin: item.clone(),
         }
-    }
-
-    /// Returns the link identifier this switch broadcasts.
-    pub fn link_id(&self) -> i32 {
-        self.link_id
     }
 }
 
 impl ObjectEntity for SwitchEntity {
-    /// Switches carry no per-tick logic.
+    /// Moves the switch when the player presses Up or Down next to it.
     fn update(
         &mut self,
-        _input: &ActiveInput,
+        input: &ActiveInput,
         _state: &RuntimeState,
         _backgrounds: &BackgroundGrid,
-        _dispatcher: &mut MessageDispatcher,
+        dispatcher: &mut MessageDispatcher,
     ) {
+        if !self.player_near {
+            return;
+        }
+        if !self.hint_shown {
+            self.hint_shown = true;
+            dispatcher.send(
+                MessageType::StatusBarText,
+                MessagePayload::Text(HINT.to_string()),
+            );
+        }
+        let wanted = if input.contains(&InputCommand::Up) {
+            SWITCH_OFF
+        } else if input.contains(&InputCommand::Duck) {
+            SWITCH_ON
+        } else {
+            return;
+        };
+        if self.state != wanted {
+            self.state = wanted;
+            dispatcher.send(MessageType::Trigger, MessagePayload::Count(self.link_id));
+        }
     }
 
-    /// Sprite rendering deferred pending SHA tileset verification.
+    /// Draws the off or on picture.
     fn draw(&self) -> Option<RenderCommand> {
-        None
+        Some(RenderCommand::Blit {
+            tileset: TILESET_INDEX,
+            tile: u16::from(self.state == SWITCH_ON),
+            x: self.bbox.x,
+            y: self.bbox.y,
+            opaque: false,
+            clip: None,
+        })
     }
 
-    /// Dispatches a `Trigger` message carrying the link identifier.
-    fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
-        dispatcher.send(MessageType::Trigger, MessagePayload::Count(self.link_id));
-    }
+    /// Touching alone does nothing; the keys are read in [`Self::update`].
+    fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {}
 
     /// Switches are not destroyed by weapons.
     fn on_kill(&mut self, _damage: i32, _death_kind: DeathKind) {}
 
     /// Returns the switch's bounding box for collision detection.
     fn bounding_box(&self) -> Rect {
-        Rect::new(self.x, self.y, self.w, self.h)
+        self.bbox
     }
 
-    /// Snapshots the switch for a save game (always persisted, position +
-    /// authored link id via the origin).
+    /// Records whether the player stands at the switch.
+    fn observe_player(&mut self, player_bbox: Rect) {
+        self.player_near = player_bbox.intersects(&self.bbox);
+    }
+
+    /// Snapshots the switch with its position (off or on) for a save game.
     fn snapshot(&self) -> Option<JnObject> {
         let mut obj = self.origin.clone();
-        obj.set_position(self.x as u16, self.y as u16);
+        obj.set_state(self.state);
         Some(obj)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use openjill_core::{MessageDispatcher, MessageHandler, MessagePayload, MessageType};
-    use openjill_data::jn::JnFile;
-    use std::sync::{Arc, Mutex};
-
-    /// Bytes needed for one JN object record.
-    const OBJECT_RECORD_BYTES: usize = 31;
-
-    /// Builds a synthetic JN object record with `object_type = 32` and the
-    /// supplied `counter` value (used as the link identifier).
-    fn synthetic_switch(counter: i16) -> openjill_data::jn::JnObject {
-        let total = 128 * 64 * 2 + 2 + OBJECT_RECORD_BYTES + 70;
-        let mut bytes = vec![0u8; total];
-        let count_off = 128 * 64 * 2;
-        bytes[count_off..count_off + 2].copy_from_slice(&1u16.to_le_bytes());
-        let record_off = count_off + 2;
-        bytes[record_off] = 32;
-        let counter_off = record_off + 19;
-        bytes[counter_off..counter_off + 2].copy_from_slice(&counter.to_le_bytes());
-        let jn = JnFile::from_bytes(bytes).expect("synthetic JN should parse");
-        jn.objects()[0].clone()
-    }
-
-    /// Records each delivered message into a shared buffer.
-    struct Recorder(Arc<Mutex<Vec<(MessageType, MessagePayload)>>>);
-
-    impl MessageHandler for Recorder {
-        fn handle(&mut self, msg_type: MessageType, payload: &MessagePayload) {
-            self.0.lock().unwrap().push((msg_type, payload.clone()));
-        }
-    }
-
-    /// Unit under test: `SwitchEntity::on_touch` dispatches a `Trigger`
-    /// message carrying the configured link identifier.
-    ///
-    /// Preconditions: switch with `link_id = 7`; a recording handler is
-    /// subscribed to `Trigger` messages.
-    ///
-    /// Invariants asserted: after `on_touch` exactly one `Trigger` message
-    /// with payload `Count(7)` is delivered.
-    #[test]
-    fn on_touch_dispatches_trigger_with_link_id() {
-        let cache = crate::asset_cache::AssetCache::synthetic();
-        let item = synthetic_switch(7);
-        let mut switch = SwitchEntity::new(&item, &cache);
-
-        let buf: Arc<Mutex<Vec<(MessageType, MessagePayload)>>> = Arc::new(Mutex::new(Vec::new()));
-        let mut dispatcher = MessageDispatcher::new();
-        dispatcher.subscribe(MessageType::Trigger, Box::new(Recorder(Arc::clone(&buf))));
-
-        let state = RuntimeState::new();
-        switch.on_touch(&state, &mut dispatcher);
-
-        let received = buf.lock().unwrap();
-        assert_eq!(received.len(), 1, "exactly one Trigger message expected");
-        assert_eq!(
-            received[0],
-            (MessageType::Trigger, MessagePayload::Count(7)),
-            "Trigger must carry the switch link_id as Count payload"
-        );
     }
 }

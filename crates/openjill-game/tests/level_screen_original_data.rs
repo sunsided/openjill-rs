@@ -4,9 +4,10 @@
 
 use assert2::check;
 use openjill_core::runtime::RuntimeState;
-use openjill_core::{ActiveInput, MessageDispatcher, ScreenHandler};
+use openjill_core::{ActiveInput, InputCommand, InventoryObject, MessageDispatcher, ScreenHandler};
 use openjill_data::DataDirectory;
 use openjill_data::episode;
+use openjill_data::jn::{JnFile, JnObject};
 use openjill_game::asset_cache::AssetCache;
 use openjill_game::screens::level_screen::{EPISODE_1_SKY_COLOR, LevelScreen};
 use std::path::{Path, PathBuf};
@@ -162,4 +163,358 @@ fn level_screen_constructs_and_renders_with_original_data() {
         screen.level_jn_bytes() == Some(level_bytes),
         "level_jn_bytes must return the original level byte buffer"
     );
+}
+
+/// Unit under test: `LevelScreen::snapshot_jn_bytes` on every real level.
+///
+/// Preconditions: original data is present (skips otherwise). Each level idles
+/// for 40 ticks, long enough for objects to disappear, and is then saved.
+///
+/// Invariant asserted: every level exit in the save owns the same text as in the
+/// original file, so exits still lead to the right level after a restore.
+#[test]
+fn saved_levels_keep_their_exit_targets() {
+    let env_override = std::env::var_os(DATA_DIR_ENV);
+    let DataDirOutcome::Found(data_dir) = resolve_data_dir(env_override.as_deref()) else {
+        eprintln!("skipping integration test; original data is not available");
+        return;
+    };
+    let directory = DataDirectory::new(&data_dir);
+    let cache = AssetCache::load(&directory, &episode::JILL1).expect("real assets should load");
+
+    for number in [1, 2, 3, 4, 6, 9, 50] {
+        let path = directory
+            .resolve_path_case_insensitive(format!("{number}.JN1"))
+            .expect("level file should resolve");
+        let bytes = std::fs::read(path).expect("level file should read");
+        let mut screen = LevelScreen::from_bytes(
+            bytes.clone(),
+            &cache,
+            number,
+            &mut MessageDispatcher::new(),
+            EPISODE_1_SKY_COLOR,
+        )
+        .expect("level should parse");
+        let mut state = RuntimeState::new();
+        for _ in 0..40 {
+            screen.tick(&ActiveInput::new(), &mut state);
+        }
+        let saved = screen
+            .snapshot_jn_bytes(&state)
+            .expect("a level can be saved");
+
+        let original = exit_texts(&bytes);
+        let kept = exit_texts(&saved);
+        check!(!kept.is_empty(), "level {number} has exits");
+        for exit in &kept {
+            check!(original.contains(exit), "level {number}: {exit:?}");
+        }
+    }
+}
+
+/// Returns position and text of every checkpoint (JN object type 12)
+/// that owns a text.
+fn exit_texts(bytes: &[u8]) -> Vec<(u16, u16, String)> {
+    let jn = JnFile::from_bytes(bytes.to_vec()).expect("JN should parse");
+    jn.objects()
+        .iter()
+        .filter(|object| object.object_type() == 12)
+        .filter_map(|object| {
+            let text = jn.strings()[object.string_index()?].value().to_string();
+            Some((object.x(), object.y(), text))
+        })
+        .collect()
+}
+
+/// Unit under test: `LevelScreen::snapshot_jn_bytes` for the background layer.
+///
+/// Preconditions: every level and map file of the original data is loaded and
+/// snapshotted before any tick.
+///
+/// Invariants asserted: the snapshot holds the same map code as the source in
+/// every cell, so saving a game never erases water, lava, spikes, or trees.
+#[test]
+fn snapshot_keeps_every_background_cell() {
+    let DataDirOutcome::Found(data_dir) =
+        resolve_data_dir(std::env::var_os(DATA_DIR_ENV).as_deref())
+    else {
+        eprintln!("skipping; no original game data");
+        return;
+    };
+    let directory = DataDirectory::new(&data_dir);
+    let cache = AssetCache::load(&directory, &episode::JILL1).expect("assets load");
+    for file in [
+        "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1",
+    ] {
+        let path = directory
+            .resolve_path_case_insensitive(file)
+            .expect("level file exists");
+        let bytes = std::fs::read(path).expect("level file reads");
+        let source = JnFile::from_bytes(bytes.clone()).expect("level parses");
+        let screen = LevelScreen::from_bytes(bytes, &cache, 1, &mut MessageDispatcher::new(), 1)
+            .expect("level loads");
+        let saved = screen
+            .snapshot_jn_bytes(&RuntimeState::new())
+            .expect("levels snapshot");
+        let saved = JnFile::from_bytes(saved).expect("snapshot parses");
+        let changed = source
+            .background()
+            .map_codes()
+            .iter()
+            .zip(saved.background().map_codes())
+            .filter(|(before, after)| before != after)
+            .count();
+        assert_eq!(changed, 0, "{file}: cells changed by saving");
+    }
+}
+
+/// Level files of episode 1 that hold switches, triggers, walls, doors, or lifts.
+const MECHANISM_FILES: [&str; 7] = [
+    "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1",
+];
+/// JN object type of a touch trigger.
+const TOUCH_TRIGGER: u8 = 15;
+/// JN object type of a locked door.
+const LOCKED_DOOR: u8 = 24;
+/// JN object type of a toggle wall.
+const TOGGLE_WALL: u8 = 26;
+/// JN object type of a switch.
+const SWITCH: u8 = 32;
+/// JN object type of a lift.
+const LIFT: u8 = 61;
+
+/// A running level plus the state it ticks with.
+struct Playtest {
+    /// Screen under test.
+    screen: LevelScreen,
+    /// Runtime state passed to every tick; god mode is on, so nearby enemies
+    /// cannot disturb the test.
+    state: RuntimeState,
+}
+
+impl Playtest {
+    /// Starts `jn` with the player's feet on the bottom edge of `target`.
+    fn at(jn: &JnFile, cache: &AssetCache, target: &JnObject) -> Self {
+        let mut jn = jn.clone();
+        let player = jn
+            .objects()
+            .iter()
+            .position(|obj| obj.object_type() == 0)
+            .expect("level has a player");
+        let player = jn.object_mut(player).expect("player index is valid");
+        let bottom = target.y() + target.height().max(16);
+        player.set_position(target.x(), bottom - player.height());
+        let screen = LevelScreen::from_bytes(
+            jn.to_bytes(),
+            cache,
+            1,
+            &mut MessageDispatcher::new(),
+            EPISODE_1_SKY_COLOR,
+        )
+        .expect("level loads");
+        let mut state = RuntimeState::new();
+        state.invincible = true;
+        state.inventory = vec![InventoryObject::Gem, InventoryObject::RedKey];
+        let mut play = Self { screen, state };
+        // The first tick only scrolls the view, and with it the area where
+        // objects are active, to the moved player.
+        play.tick(&[], 1);
+        play
+    }
+
+    /// Ticks `count` times with `commands` held and returns a snapshot.
+    fn tick(&mut self, commands: &[InputCommand], count: usize) -> JnFile {
+        let mut input = ActiveInput::new();
+        for &command in commands {
+            input.insert(command);
+        }
+        for _ in 0..count {
+            self.screen.tick(&input, &mut self.state);
+        }
+        let bytes = self.screen.snapshot_jn_bytes(&self.state);
+        JnFile::from_bytes(bytes.expect("levels snapshot")).expect("snapshot parses")
+    }
+}
+
+/// Returns the map code of the background cell at the origin of `object`.
+fn code_at(jn: &JnFile, object: &JnObject) -> u16 {
+    jn.background()
+        .map_code(usize::from(object.x() / 16), usize::from(object.y() / 16))
+        .expect("object lies on the map")
+}
+
+/// Returns the first object of `object_type`.
+fn first(jn: &JnFile, object_type: u8) -> &JnObject {
+    jn.objects()
+        .iter()
+        .find(|obj| obj.object_type() == object_type)
+        .expect("object exists")
+}
+
+/// Loads the assets and every file of [`MECHANISM_FILES`], or `None` (with a
+/// skip message) when the original data is missing.
+fn load_mechanism_levels() -> Option<(AssetCache, Vec<(&'static str, JnFile)>)> {
+    let DataDirOutcome::Found(data_dir) =
+        resolve_data_dir(std::env::var_os(DATA_DIR_ENV).as_deref())
+    else {
+        eprintln!("skipping; no original game data");
+        return None;
+    };
+    let directory = DataDirectory::new(&data_dir);
+    let cache = AssetCache::load(&directory, &episode::JILL1).expect("assets load");
+    let levels = MECHANISM_FILES
+        .into_iter()
+        .map(|file| {
+            let path = directory
+                .resolve_path_case_insensitive(file)
+                .expect("level file exists");
+            let bytes = std::fs::read(path).expect("level file reads");
+            (file, JnFile::from_bytes(bytes).expect("level parses"))
+        })
+        .collect();
+    Some((cache, levels))
+}
+
+/// Unit under test: switches and toggle walls inside `LevelScreen::tick`.
+///
+/// Preconditions: the player stands at a switch that is linked to a wall.
+///
+/// Invariants asserted: moving the switch changes the wall's background cell
+/// once, holding the key changes nothing more, and moving the switch back
+/// restores the cell.
+#[test]
+fn every_switch_moves_its_wall_and_back() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut tested = 0;
+    for (file, jn) in &levels {
+        for switch in jn.objects().iter().filter(|o| o.object_type() == SWITCH) {
+            let Some(wall) = jn
+                .objects()
+                .iter()
+                .find(|o| o.object_type() == TOGGLE_WALL && o.counter() == switch.counter())
+            else {
+                continue;
+            };
+            let case = format!("{file} switch at {},{}", switch.x(), switch.y());
+            let (there, back) = if switch.state() == 0 {
+                (InputCommand::Duck, InputCommand::Up)
+            } else {
+                (InputCommand::Up, InputCommand::Duck)
+            };
+            let mut play = Playtest::at(jn, &cache, switch);
+            let before = code_at(jn, wall);
+            let moved = code_at(&play.tick(&[there], 2), wall);
+            assert_ne!(moved, before, "{case}: wall did not move");
+            assert_eq!(
+                code_at(&play.tick(&[there], 1), wall),
+                moved,
+                "{case}: held"
+            );
+            assert_eq!(
+                code_at(&play.tick(&[back], 2), wall),
+                before,
+                "{case}: back"
+            );
+            tested += 1;
+        }
+    }
+    assert!(tested > 0, "episode 1 has switches linked to walls");
+}
+
+/// Unit under test: touch triggers with toggle walls and locked doors inside
+/// `LevelScreen::tick`.
+///
+/// Preconditions: the player stands in a touch trigger and carries a gem and a
+/// red key.
+///
+/// Invariants asserted: the linked wall or door cell changes and keeps its new
+/// tile while the player stays there.
+#[test]
+fn every_touch_trigger_opens_its_wall_or_door_once() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut tested = [0, 0];
+    for (file, jn) in &levels {
+        for trigger in jn
+            .objects()
+            .iter()
+            .filter(|o| o.object_type() == TOUCH_TRIGGER)
+        {
+            for target in jn.objects().iter().filter(|o| {
+                [TOGGLE_WALL, LOCKED_DOOR].contains(&o.object_type())
+                    && o.counter() == trigger.counter()
+            }) {
+                let case = format!(
+                    "{file} trigger at {},{} for type {}",
+                    trigger.x(),
+                    trigger.y(),
+                    target.object_type()
+                );
+                let mut play = Playtest::at(jn, &cache, trigger);
+                let opened = code_at(&play.tick(&[], 2), target);
+                assert_ne!(opened, code_at(jn, target), "{case}: nothing moved");
+                assert_eq!(
+                    code_at(&play.tick(&[], 7), target),
+                    opened,
+                    "{case}: moved again"
+                );
+                tested[usize::from(target.object_type() == LOCKED_DOOR)] += 1;
+            }
+        }
+    }
+    assert!(tested.iter().all(|&count| count > 0), "tested {tested:?}");
+}
+
+/// Unit under test: lifts inside `LevelScreen::tick`.
+///
+/// Preconditions: the player stands in an authored lift at the top of its shaft.
+///
+/// Invariants asserted: Down carries lift and player down together, Up brings
+/// both back to the start and restores the shaft, and a lift nobody rides sinks.
+#[test]
+fn every_lift_carries_the_player_down_and_up() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let shaft = cache.dma.get_by_name("ELEVMID").expect("shaft tile");
+    let mut tested = 0;
+    for (file, jn) in &levels {
+        for (index, lift) in jn.objects().iter().enumerate() {
+            let below = jn
+                .background()
+                .map_code(usize::from(lift.x() / 16), usize::from(lift.y() / 16) + 1);
+            if lift.object_type() != LIFT || below != Some(shaft.map_code()) {
+                continue;
+            }
+            // Keep only this lift, so `first` finds it in the snapshots.
+            let mut jn = jn.clone();
+            let kept = jn
+                .objects()
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| *i == index || o.object_type() == 0)
+                .map(|(_, o)| o.clone())
+                .collect();
+            jn.set_objects(kept);
+            let case = format!("{file} lift at {},{}", lift.x(), lift.y());
+
+            let mut play = Playtest::at(&jn, &cache, lift);
+            let down = play.tick(&[InputCommand::Duck], 1);
+            assert_eq!(first(&down, LIFT).y(), lift.y() + 16, "{case}: down");
+            assert_eq!(
+                first(&down, 0).y() + 32,
+                lift.y() + 32,
+                "{case}: rider down"
+            );
+            let up = play.tick(&[InputCommand::Up], 1);
+            assert_eq!(first(&up, LIFT).y(), lift.y(), "{case}: up");
+            assert_eq!(first(&up, 0).y() + 32, lift.y() + 16, "{case}: rider up");
+            assert!(up.background() == jn.background(), "{case}: shaft restored");
+            tested += 1;
+        }
+    }
+    assert!(tested > 0, "episode 1 has lifts at the top of their shaft");
 }

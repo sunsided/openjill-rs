@@ -9,30 +9,28 @@ use openjill_audio::AudioBackend;
 use openjill_core::{InputCommand, Palette};
 use openjill_data::DataDirectory;
 use openjill_data::episode::Episode;
-use openjill_data::sha::ShaFile;
 use openjill_render::{Presenter, PresenterError, SurfaceError};
 use thiserror::Error;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 pub mod asset_cache;
 pub mod entities;
-pub mod level_config;
 pub mod orchestrator;
 pub mod saves;
 pub mod screens;
 pub mod status_bar;
 
-use orchestrator::GameOrchestrator;
+use orchestrator::{GameOrchestrator, OrchestratorError};
 
 /// Default keyboard mapping from physical keys to logical input commands.
 ///
 /// Matches the original DOS Jill of the Jungle bindings and the
 /// `keysControlText` entries in `control_area.json`: SHIFT jumps, ALT
-/// throws the held inventory item. SPACE is kept as a secondary jump key
+/// throws the held inventory item. ENTER confirms menus and typed names. SPACE is kept as a secondary jump key
 /// for Java-port parity (`SimpleGameKeyHandler` maps `VK_SHIFT` to jump),
 /// and CTRL is kept as a secondary throw-item key for menu confirmation
 /// in [`crate::screens::start_menu::StartMenuScreen`].
@@ -40,6 +38,8 @@ static INPUT_COMMAND_KEY_MAP: &[(KeyCode, InputCommand)] = &[
     (KeyCode::ArrowLeft, InputCommand::MoveLeft),
     (KeyCode::ArrowRight, InputCommand::MoveRight),
     (KeyCode::ArrowUp, InputCommand::Up),
+    (KeyCode::Enter, InputCommand::Confirm),
+    (KeyCode::NumpadEnter, InputCommand::Confirm),
     (KeyCode::Space, InputCommand::Jump),
     (KeyCode::ShiftLeft, InputCommand::Jump),
     (KeyCode::ShiftRight, InputCommand::Jump),
@@ -61,8 +61,9 @@ static INPUT_COMMAND_KEY_MAP: &[(KeyCode, InputCommand)] = &[
 
 /// Runs the game event loop for the configured data directory and episode.
 pub fn run(data_dir: PathBuf, episode: &'static Episode) -> Result<(), GameError> {
+    // Load the game first so missing data is reported before a window opens.
+    let mut app = GameApp::new(data_dir, episode)?;
     let event_loop = EventLoop::new()?;
-    let mut app = GameApp::new(data_dir, episode);
     event_loop.run_app(&mut app)?;
     app.error.take().map_or(Ok(()), Err)
 }
@@ -91,67 +92,97 @@ pub struct GameApp {
     /// bindings correct when one of several keys mapped to the same command is
     /// released while another remains held.
     pressed_keys: BTreeSet<KeyCode>,
+    /// Keys pressed since the last tick, so a tap shorter than one tick still
+    /// reaches the game.  Cleared after each tick.
+    tapped_keys: BTreeSet<KeyCode>,
     /// Printable characters typed since the last tick, captured from keyboard
     /// text events and forwarded to the orchestrator for text entry (save /
     /// high-score names).  Cleared after each tick.
     typed_text: Vec<char>,
     /// Game orchestrator that owns the active screen handler.
-    ///
-    /// `None` when the required asset files are unavailable at startup, in
-    /// which case the event loop continues with no game logic.
-    orchestrator: Option<GameOrchestrator>,
+    orchestrator: GameOrchestrator,
     /// Audio backend that plays the original VCL sounds for the orchestrator's
-    /// emitted [`openjill_core::SoundEvent`]s.  `None` when no orchestrator (and
-    /// thus no VCL) is available; a no-op internally when no audio device is
-    /// present.
-    audio: Option<AudioBackend>,
-    /// Timestamp of the last fired game tick, used to enforce the 55 ms tick
-    /// interval regardless of the vsync rate.
-    last_tick: Option<Instant>,
+    /// emitted [`openjill_core::SoundEvent`]s; a no-op internally when no audio
+    /// device is present.
+    audio: AudioBackend,
+    /// Time the next game tick is due.
+    next_tick: Instant,
 }
 
 impl GameApp {
     /// Creates a new game app shell before the event loop enters `resumed`.
     ///
-    /// Loads the startup palette from the first non-empty SHA color map found in
-    /// the active episode's SHA file ([`Episode::sha`]), or falls back to a
-    /// greyscale ramp when no color map is available. Also constructs the
-    /// [`GameOrchestrator`] if the required asset files are present; logs a
-    /// warning to stderr and continues without game logic if they are not.
-    pub fn new(data_dir: PathBuf, episode: &'static Episode) -> Self {
-        let startup_assets = load_startup_assets_from_data_dir(&data_dir, episode);
-        let orchestrator = match GameOrchestrator::new(
-            DataDirectory::new(data_dir.clone()),
-            episode,
-        ) {
-            Ok(orch) => {
-                println!("openjill-game: game orchestrator initialized");
-                Some(orch)
-            }
-            Err(err) => {
-                eprintln!(
-                    "openjill-game: orchestrator init failed ({err}); running without game logic"
-                );
-                None
-            }
-        };
-        // Build the audio backend from the loaded VCL sounds. Opens the default
-        // output device (a silent no-op if none is available).
-        let audio = orchestrator
-            .as_ref()
-            .map(|orch| AudioBackend::new(&orch.cache().vcl));
-        Self {
+    /// Fails when a required asset file is missing or damaged, or when the
+    /// save directory cannot be used.
+    pub fn new(data_dir: PathBuf, episode: &'static Episode) -> Result<Self, GameError> {
+        let orchestrator = GameOrchestrator::new(DataDirectory::new(data_dir.clone()), episode)?;
+        // Opens the default output device (a silent no-op if none is available).
+        let audio = AudioBackend::new(&orchestrator.cache().vcl);
+        Ok(Self {
             data_dir,
             episode,
             window: None,
             presenter: None,
-            palette: startup_assets.palette,
+            palette: Palette::jill_vga(),
             error: None,
             pressed_keys: BTreeSet::new(),
+            tapped_keys: BTreeSet::new(),
             typed_text: Vec::new(),
             orchestrator,
             audio,
-            last_tick: None,
+            next_tick: Instant::now(),
+        })
+    }
+
+    /// Returns when the tick after one that was due at `due` and ran at `now`
+    /// is due.
+    ///
+    /// Counting from `due` keeps the average rate exact although ticks run a
+    /// little late.  After a pause longer than one tick (window dragged, system
+    /// suspended) the clock restarts from `now` instead of racing to catch up.
+    fn tick_after(due: Instant, now: Instant) -> Instant {
+        let next = due + TICK_INTERVAL;
+        if next > now {
+            next
+        } else {
+            now + TICK_INTERVAL
+        }
+    }
+
+    /// Runs one game tick with the keys held or tapped since the last one.
+    fn tick(&mut self) {
+        let keys = &self.pressed_keys | &self.tapped_keys;
+        self.tapped_keys.clear();
+        self.orchestrator.set_text_input(&self.typed_text);
+        self.typed_text.clear();
+        self.orchestrator.tick(&Self::active_commands(&keys));
+        // Apply the NOISE toggle, then play this tick's sound cues.
+        self.audio.set_muted(!self.orchestrator.noise_enabled());
+        for event in self.orchestrator.take_sound_events() {
+            self.audio.play(event);
+        }
+    }
+
+    /// Presents the most recent tick's frame.
+    fn draw(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(presenter) = self.presenter.as_mut() else {
+            return;
+        };
+        match presenter.execute_and_present(
+            self.orchestrator.last_commands(),
+            &self.orchestrator.cache().sha,
+            &self.palette,
+        ) {
+            Ok(()) => {}
+            // The next tick draws again.
+            Err(PresenterError::SurfaceError(SurfaceError::Lost | SurfaceError::Outdated)) => {
+                presenter.reconfigure();
+            }
+            Err(PresenterError::SurfaceError(SurfaceError::Timeout | SurfaceError::Occluded)) => {}
+            Err(error) => {
+                self.error = Some(GameError::Presenter(error));
+                event_loop.exit();
+            }
         }
     }
 
@@ -231,27 +262,19 @@ impl GameApp {
     ///
     /// | Key | Action |
     /// |-----|--------|
-    /// | `L` | Force-transition into level 1 of the active episode |
-    /// | `K` | Send `CheckpointChangeLevelPrevious` (return to map) |
-    /// | `J` | Send `DieRestartLevel` |
+    /// | `F9` | Force-transition into level 1 of the active episode |
+    /// | `F10` | Send `CheckpointChangeLevelPrevious` (return to map) |
+    /// | `F11` | Send `DieRestartLevel` |
     ///
     /// Level files are named `<level_number>.<jn_ext>` on disk where
     /// `jn_ext` is the active episode's JN extension (for example
-    /// `1.JN1`, `2.JN1`, ..., `50.JN1` in episode 1). `L` calls
-    /// [`GameOrchestrator::force_transition`] directly: the dispatcher route
-    /// requires a subscriber, and [`crate::screens::map_screen::MapScreen`]
-    /// does not subscribe to `CheckpointChangeLevel`, so a queued message
-    /// would never fire a transition. `K` and `J` use the dispatcher because
-    /// they target [`crate::screens::level_screen::LevelScreen`], which
-    /// subscribes for both. (`R` is a gameplay key - control-panel RESTORE -
-    /// so the debug restart moved to `J`.)
+    /// `1.JN1`, `2.JN1`, ..., `50.JN1` in episode 1). Function keys are used
+    /// because letters are also typed into names and drive the level editor.
     #[cfg(debug_assertions)]
     fn handle_debug_hotkey(&mut self, key_code: KeyCode) {
-        let Some(orch) = self.orchestrator.as_mut() else {
-            return;
-        };
+        let orch = &mut self.orchestrator;
         match key_code {
-            KeyCode::KeyL => {
+            KeyCode::F9 => {
                 let level_file = self.episode.level_jn(1);
                 orch.force_transition(openjill_core::ScreenTransition::Level {
                     file: level_file.clone(),
@@ -259,14 +282,14 @@ impl GameApp {
                 });
                 eprintln!("openjill-game: debug: force-transition -> LevelScreen {level_file}");
             }
-            KeyCode::KeyK => {
+            KeyCode::F10 => {
                 orch.dispatcher_mut().send(
                     openjill_core::MessageType::CheckpointChangeLevelPrevious,
                     openjill_core::MessagePayload::None,
                 );
                 eprintln!("openjill-game: debug: dispatched CheckpointChangeLevelPrevious");
             }
-            KeyCode::KeyJ => {
+            KeyCode::F11 => {
                 orch.dispatcher_mut().send(
                     openjill_core::MessageType::DieRestartLevel,
                     openjill_core::MessagePayload::None,
@@ -275,48 +298,6 @@ impl GameApp {
             }
             _ => {}
         }
-    }
-}
-
-/// Startup rendering assets loaded from the active episode's SHA file.
-struct StartupAssets {
-    /// Palette used to present indexed frames.
-    palette: Palette,
-}
-
-/// Loads startup rendering assets from the active episode's SHA file
-/// ([`Episode::sha`]).
-///
-/// The VGA palette is always the hardcoded `Palette::jill_vga()` - it does not come from
-/// the SHA file. SHA is opened here only for diagnostic logging (font tileset index).
-fn load_startup_assets_from_data_dir(
-    data_dir: &std::path::Path,
-    episode: &Episode,
-) -> StartupAssets {
-    let directory = DataDirectory::new(data_dir.to_path_buf());
-    let sha_name = episode.sha;
-    match directory.open_reader(sha_name) {
-        Ok(mut reader) => match ShaFile::parse(&mut reader) {
-            Ok(sha) => {
-                if let Some(font_tileset) = sha.tilesets().iter().find(|ts| ts.is_font()) {
-                    println!(
-                        "openjill-game: first SHA font tileset index: {}",
-                        font_tileset.entry_index()
-                    );
-                } else {
-                    eprintln!("openjill-game: no SHA tileset with is_font=true was found");
-                }
-            }
-            Err(error) => {
-                eprintln!("openjill-game: failed to parse {sha_name} ({error})");
-            }
-        },
-        Err(error) => {
-            eprintln!("openjill-game: {sha_name} unavailable ({error})");
-        }
-    }
-    StartupAssets {
-        palette: Palette::jill_vga(),
     }
 }
 
@@ -377,7 +358,11 @@ impl ApplicationHandler for GameApp {
                 if let Some(presenter) = self.presenter.as_mut() {
                     presenter.resize(size.width, size.height);
                 }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
             }
+            WindowEvent::RedrawRequested => self.draw(event_loop),
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
@@ -393,6 +378,9 @@ impl ApplicationHandler for GameApp {
                 }
                 if let PhysicalKey::Code(key_code) = event.physical_key {
                     Self::update_pressed_keys(&mut self.pressed_keys, key_code, event.state);
+                    if event.state == ElementState::Pressed {
+                        self.tapped_keys.insert(key_code);
+                    }
                     #[cfg(debug_assertions)]
                     if event.state == ElementState::Pressed && !event.repeat {
                         self.handle_debug_hotkey(key_code);
@@ -403,82 +391,37 @@ impl ApplicationHandler for GameApp {
                 // Release events are not delivered when focus is lost (e.g. alt-tab),
                 // so clear held keys to avoid sticky inputs after focus returns.
                 self.pressed_keys.clear();
+                self.tapped_keys.clear();
             }
             _ => {}
         }
     }
 
-    /// Advances the game tick when the 55 ms interval has elapsed, then presents one frame.
-    ///
-    /// Game ticks fire at approximately 18 Hz (every 55 ms). When an orchestrator is active,
-    /// the render commands it produces are executed via [`Presenter::execute_and_present`],
-    /// which dispatches each command against the indexed framebuffer and then uploads the
-    /// result to the GPU. When no orchestrator is available (assets missing at startup),
-    /// a black frame is presented instead.
+    /// Runs a game tick when one is due (every 55 ms, about 18 Hz), requests a
+    /// redraw for it, then sleeps until the next tick or window event.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let should_tick = self
-            .last_tick
-            .map(|last| now.duration_since(last) >= TICK_INTERVAL)
-            .unwrap_or(true);
-
-        if should_tick {
-            if let Some(orch) = self.orchestrator.as_mut() {
-                let active = Self::active_commands(&self.pressed_keys);
-                orch.set_text_input(&self.typed_text);
-                self.typed_text.clear();
-                orch.tick(&active);
-                // Apply the NOISE toggle, then play this tick's sound cues.
-                if let Some(audio) = self.audio.as_mut() {
-                    audio.set_muted(!orch.noise_enabled());
-                    for event in orch.take_sound_events() {
-                        audio.play(event);
-                    }
-                }
-                if orch.is_quitting() {
-                    event_loop.exit();
-                    return;
-                }
+        if now >= self.next_tick {
+            self.next_tick = Self::tick_after(self.next_tick, now);
+            self.tick();
+            if self.orchestrator.is_quitting() {
+                event_loop.exit();
+                return;
             }
-            self.last_tick = Some(now);
-        }
-
-        if let Some(presenter) = self.presenter.as_mut() {
-            let result = match &self.orchestrator {
-                Some(orch) => presenter.execute_and_present(
-                    orch.last_commands(),
-                    &orch.cache().sha,
-                    &self.palette,
-                ),
-                None => {
-                    presenter.clear(0);
-                    presenter.present(&self.palette)
-                }
-            };
-            match result {
-                Ok(()) => {}
-                Err(PresenterError::SurfaceError(SurfaceError::Lost))
-                | Err(PresenterError::SurfaceError(SurfaceError::Outdated)) => {
-                    presenter.reconfigure();
-                }
-                Err(PresenterError::SurfaceError(SurfaceError::Timeout))
-                | Err(PresenterError::SurfaceError(SurfaceError::Occluded)) => {}
-                Err(error) => {
-                    self.error = Some(GameError::Presenter(error));
-                    event_loop.exit();
-                    return;
-                }
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
             }
         }
-        if let Some(window) = self.window.as_ref() {
-            window.request_redraw();
-        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
     }
 }
 
 /// Errors returned while running the game event loop.
 #[derive(Debug, Error)]
 pub enum GameError {
+    /// The game data or the save directory could not be loaded.
+    #[error("failed to start the game: {0}")]
+    Startup(#[from] OrchestratorError),
     /// Winit event-loop setup failed.
     #[error("failed to create or run window event loop: {0}")]
     EventLoop(#[from] winit::error::EventLoopError),
@@ -492,9 +435,10 @@ pub enum GameError {
 
 #[cfg(test)]
 mod tests {
-    use super::GameApp;
+    use super::{GameApp, TICK_INTERVAL};
     use openjill_core::InputCommand;
     use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
     use winit::event::ElementState;
     use winit::keyboard::KeyCode;
 
@@ -555,6 +499,35 @@ mod tests {
             GameApp::map_key_to_input_command(KeyCode::KeyQ),
             Some(InputCommand::Quit)
         );
+        assert_eq!(
+            GameApp::map_key_to_input_command(KeyCode::Enter),
+            Some(InputCommand::Confirm)
+        );
+    }
+
+    /// Unit under test: `GameApp::tick_after`.
+    ///
+    /// Preconditions: the loop wakes on a 60 Hz grid, so ticks run up to one
+    /// frame late; then it stalls for a second.
+    ///
+    /// Invariants asserted: 100 ticks take 100 intervals rather than drifting
+    /// to every fourth frame, and the stall is not made up with a burst.
+    #[test]
+    fn ticks_keep_the_average_rate_and_skip_long_pauses() {
+        let frame = Duration::from_micros(16_667);
+        let start = Instant::now();
+        let (mut now, mut due, mut ticks) = (start, start, 0);
+        while now < start + 100 * TICK_INTERVAL {
+            if now >= due {
+                due = GameApp::tick_after(due, now);
+                ticks += 1;
+            }
+            now += frame;
+        }
+        assert!((99..=101).contains(&ticks), "{ticks} ticks");
+
+        let late = due + Duration::from_secs(1);
+        assert_eq!(GameApp::tick_after(due, late), late + TICK_INTERVAL);
     }
 
     /// Unit under test: `GameApp::map_key_to_input_command`.

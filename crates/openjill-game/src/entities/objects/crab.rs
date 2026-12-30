@@ -8,7 +8,7 @@
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 38`, `tile = 0`,
 //! `numberTileSet = 4`, `stateUpDown = 1`, `downUpMvtSize = 2`.
-//! SHA header[38] confirms: crab sprites, 4 walk-cycle tiles.
+//! SHA `header[38]` confirms: crab sprites, 4 walk-cycle tiles.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
 use openjill_core::{

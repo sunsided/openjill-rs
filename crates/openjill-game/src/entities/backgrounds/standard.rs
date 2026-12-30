@@ -8,9 +8,8 @@
 //! the game-area border.
 
 use openjill_core::{BackgroundEntity, MessageDispatcher, ObjectEntity, RenderCommand};
-use openjill_data::dma::DmaEntry;
+use openjill_data::dma::{DmaEntry, DmaFile};
 
-use crate::asset_cache::AssetCache;
 use crate::status_bar::GAME_AREA_CLIP;
 
 /// Standard background cell handler.
@@ -36,10 +35,10 @@ pub struct StdBackgroundEntity {
 impl StdBackgroundEntity {
     /// Builds a cell handler for the supplied DMA `map_code`.
     ///
-    /// Looks the map code up against `cache.dma`; when no entry exists the
+    /// Looks the map code up against `dma`; when no entry exists the
     /// cell is treated as transparent air (no draw output, passable).
-    pub fn for_map_code(map_code: u16, cache: &AssetCache) -> Self {
-        match cache.dma.get_by_map_code(map_code) {
+    pub fn for_map_code(map_code: u16, dma: &DmaFile) -> Self {
+        match dma.get_by_map_code(map_code) {
             Some(entry) => Self::from_dma_entry(entry),
             None => Self::transparent(),
         }
