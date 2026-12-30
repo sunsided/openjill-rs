@@ -28,9 +28,15 @@ use crate::asset_cache::AssetCache;
 /// SHA tileset that owns the bees frames (`tileSet = 37`).
 const TILESET_INDEX: u8 = 37;
 /// Base tile index of the rendered bee animation slice.
-const TILE_BASE: u16 = 10;
-/// Number of animation frames cycled by the bees sprite.
-const NUMBER_TILE_SET: u16 = 2;
+///
+/// REVERSE-ENGINEERED: `BeesManager.tile = 4` in `object_conf.json`.
+const TILE_BASE: u16 = 4;
+/// Number of bee frames; the first half faces left, the second half right.
+///
+/// REVERSE-ENGINEERED: `BeesManager.numberTileSet = 6` in `object_conf.json`.
+const NUMBER_TILE_SET: u16 = 6;
+/// Frames per direction.
+const FRAMES_PER_SIDE: u16 = NUMBER_TILE_SET / 2;
 /// State value at which the bee expires (`stateDie = 160`).
 const STATE_DIE: i32 = 160;
 /// Offset added to the state before the cycle modulo (`START_OFFSET`).
@@ -222,7 +228,7 @@ impl ObjectEntity for BeesEntity {
             return;
         }
 
-        self.counter = (self.counter + 1) % i32::from(NUMBER_TILE_SET);
+        self.counter = (self.counter + 1) % i32::from(FRAMES_PER_SIDE);
 
         let c = (self.state + START_OFFSET).rem_euclid(SIZE_OF_MVT);
         let xd_sign = self.player_x - self.x;
@@ -273,7 +279,12 @@ impl ObjectEntity for BeesEntity {
         if self.removed {
             return None;
         }
-        let frame = (self.counter as u16).min(NUMBER_TILE_SET - 1);
+        let side = if self.player_x >= self.x {
+            FRAMES_PER_SIDE
+        } else {
+            0
+        };
+        let frame = self.counter as u16 + side;
         Some(RenderCommand::Blit {
             tileset: TILESET_INDEX,
             tile: TILE_BASE + frame,

@@ -167,11 +167,6 @@ impl ObjectEntity for CheckPointEntity {
     fn should_remove(&self) -> bool {
         self.fired
     }
-
-    /// Returns `true`: the object is invisible, so a thrown knife passes it.
-    fn is_decorative(&self) -> bool {
-        true
-    }
 }
 
 #[cfg(test)]

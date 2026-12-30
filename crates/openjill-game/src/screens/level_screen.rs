@@ -527,8 +527,8 @@ pub struct LevelScreen {
     /// Iterated each tick: entries whose bounding box lies within the
     /// viewport update border (or that return `always_active`) advance via
     /// `ObjectEntity::update`; entries within the game area emit their
-    /// `ObjectEntity::draw` command.  Order matches the JN object list so
-    /// rendering follows the Java reference's draw-order convention.
+    /// `ObjectEntity::draw` command.  Order matches the JN object list; it is
+    /// drawn in reverse, see [`Self::draw_objects`].
     objects: Vec<Box<dyn ObjectEntity>>,
     /// Background entity grid built from the JN background layer and the
     /// `JILL.DMA` cell metadata.
@@ -938,7 +938,7 @@ impl LevelScreen {
     /// Hazard objects cannot reach the player from inside `on_touch`, so
     /// after the touch dispatch each object is asked for any pending player
     /// kill classification via [`ObjectEntity::take_player_kill`]; the first
-    /// non-`None` result deducts one health point from `state`.  Only when
+    /// non-`None` result deducts its [`ObjectEntity::touch_damage`] from `state`.  Only when
     /// health reaches zero is `player.on_kill(1, kind)` called, arming the
     /// player's `Die` sub-state (subsequent ticks then dispatch
     /// `DieRestartLevel` themselves).  This mirrors Java's `hitPlayer()` →
@@ -953,23 +953,24 @@ impl LevelScreen {
             return;
         };
         let player_bbox = objects[player_idx].bounding_box();
-        let mut pending_kill: Option<DeathKind> = None;
+        let mut pending_kill: Option<(i32, DeathKind)> = None;
         for (idx, obj) in objects.iter_mut().enumerate() {
             if idx == player_idx {
                 continue;
             }
             if obj.bounding_box().intersects(&player_bbox) {
+                let damage = obj.touch_damage();
                 obj.on_touch(state, entity_dispatcher);
                 if pending_kill.is_none() {
-                    pending_kill = obj.take_player_kill();
+                    pending_kill = obj.take_player_kill().map(|kind| (damage, kind));
                 }
             }
         }
-        if let Some(kind) = pending_kill
+        if let Some((damage, kind)) = pending_kill
             && state.invincibility_ticks == 0
             && !state.invincible
         {
-            state.health = (state.health - 1).max(0);
+            state.health = state.health.saturating_sub(damage).max(0);
             state.invincibility_ticks = openjill_core::PLAYER_INVINCIBILITY_TICKS;
             if state.health == 0 {
                 objects[player_idx].on_kill(1, kind);
@@ -987,7 +988,7 @@ impl LevelScreen {
     }
 
     /// Dispatches a one-point hit from every player-spawned projectile to
-    /// every non-player non-projectile object whose bounding box overlaps.
+    /// every killable object whose bounding box overlaps.
     ///
     /// Mirrors the Java reference's bullet-vs-enemy collision pass: when a
     /// thrown knife / bullet sprite overlaps an enemy, both the projectile
@@ -1010,7 +1011,7 @@ impl LevelScreen {
                 if t_idx == p_idx
                     || target.is_player()
                     || target.is_projectile()
-                    || target.is_decorative()
+                    || !target.is_killable()
                     || target.is_dead()
                     || target.should_remove()
                 {
@@ -1177,10 +1178,13 @@ impl LevelScreen {
     /// Run after [`Self::update_viewport`] so commands use the freshly-snapped
     /// viewport: the player and any object that moved with this tick land at
     /// their new screen position rather than at the previous frame's offset.
+    ///
+    /// The list is drawn last to first, like Java `drawObject`, so the player
+    /// (always the first record) ends up in front of everything.
     fn draw_objects(&mut self) -> Vec<RenderCommand> {
         let mut commands = Vec::new();
         let game_rect = viewport_game_rect(self.viewport_x, self.viewport_y);
-        for obj in self.objects.iter_mut() {
+        for obj in self.objects.iter().rev() {
             let bbox = obj.bounding_box();
             if game_rect.intersects(&bbox) {
                 for cmd in obj.draw_multi() {
@@ -4412,5 +4416,43 @@ mod tests {
         }
         assert!(screen.control_menu.is_some());
         assert_eq!(state.invincibility_ticks, 10);
+    }
+
+    /// Unit under test: `LevelScreen::draw_objects`.
+    ///
+    /// Preconditions: the player is the first record and shares its position
+    /// with an apple.
+    ///
+    /// Invariant asserted: the player's sprite is the last one drawn, so it is
+    /// in front of the apple.
+    #[test]
+    fn player_is_drawn_in_front_of_other_objects() {
+        let bytes = jn_bytes_with_typed_objects(&[(0, 0, 100, 100), (1, 0, 100, 100)]);
+        let (mut screen, _) = screen_with_dispatcher(bytes, 1);
+        let commands = screen.draw_objects();
+        let player = screen.objects[0].draw();
+        assert_eq!(commands.len(), 2);
+        let RenderCommand::Blit { tileset, .. } = player.expect("player is visible") else {
+            panic!("the player is a sprite");
+        };
+        assert!(
+            matches!(commands[1], RenderCommand::Blit { tileset: last, .. } if last == tileset)
+        );
+    }
+
+    /// Unit under test: `LevelScreen::dispatch_projectile_hits`.
+    ///
+    /// Preconditions: a flying knife overlaps an apple or a frog.
+    ///
+    /// Invariants asserted: the frog dies; the apple stays and does not end
+    /// the launch, so the knife keeps its position in the list.
+    #[test]
+    fn thrown_knife_hits_only_killable_objects() {
+        for (kind, dies) in [(1, false), (22, true)] {
+            let bytes = jn_bytes_with_typed_objects(&[(kind, 0, 100, 100), (36, 0, 100, 100)]);
+            let (mut screen, _) = screen_with_dispatcher(bytes, 1);
+            screen.dispatch_projectile_hits();
+            assert_eq!(screen.objects[0].is_dead(), dies, "type {kind}");
+        }
     }
 }

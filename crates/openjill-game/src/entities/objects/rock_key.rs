@@ -37,6 +37,11 @@ const BASE_TILE: u16 = 4;
 /// tiles 4-7.
 const FRAME_COUNT: u16 = 4;
 
+/// Score awarded for the pickup.
+///
+/// REVERSE-ENGINEERED: `RockKeyManager.point = 23` in `object_conf.json`.
+const POINTS: i32 = 23;
+
 /// Rock key pickup entity (the gem that opens map doors).
 pub struct RockKeyEntity {
     /// World X position in pixels.
@@ -119,6 +124,7 @@ impl ObjectEntity for RockKeyEntity {
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::Gem)),
         );
+        dispatcher.send(MessageType::InventoryPoint, MessagePayload::Count(POINTS));
         self.removed = true;
     }
 

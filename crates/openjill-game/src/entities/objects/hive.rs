@@ -11,9 +11,8 @@
 //! `maxRandomValue = 20`, `counterMaxWait = 3`, `beesObject = BeesManager`
 //! (spawned as object type 46).
 //!
-//! Tileset/tile: the Rust port renders from tileset 8 (the Java reference uses
-//! `tileSet = 37`); render tiles are not reconciled here, only behaviour.
-//! FIXME(epic-6): reconcile the hive render tileset against JILL1.SHA.
+//! Tileset 37, tiles 0-3: idle, charging, about to spawn to the left, about to
+//! spawn to the right.
 
 use openjill_core::layout::{BLOCK_SIZE_I, ZAPHOLD_AFTER_TOUCH};
 use openjill_core::{
@@ -25,14 +24,22 @@ use openjill_data::jn::JnObject;
 use super::enemy_shared::EnemyRng;
 use crate::asset_cache::AssetCache;
 
-/// SHA tileset that owns the hive frames (Rust port choice).
-const TILESET_INDEX: u8 = 8;
+/// SHA tileset that owns the hive frames.
+///
+/// REVERSE-ENGINEERED: `HiveManager.tileSet = 37` in `object_conf.json`.
+const TILESET_INDEX: u8 = 37;
 /// Base tile index within [`TILESET_INDEX`].
-const TILE_BASE: u16 = 8;
-/// Number of rendered animation frames.
-const NUMBER_TILE_SET: u16 = 2;
-/// Score awarded when the hive is killed.
-const SCORE_VALUE: i32 = 500;
+///
+/// REVERSE-ENGINEERED: `HiveManager.tile = 0` in `object_conf.json`.
+const TILE_BASE: u16 = 0;
+/// Number of hive frames: one per charge step, plus a right-facing last one.
+///
+/// REVERSE-ENGINEERED: `HiveManager.numberTileSet = 4` in `object_conf.json`.
+const NUMBER_TILE_SET: u16 = 4;
+/// Score awarded for the kill.
+///
+/// REVERSE-ENGINEERED: `HiveManager.point = 11` in `object_conf.json`.
+const SCORE_VALUE: i32 = 11;
 /// Charge value past which a bee is spawned (`counterCreateBees = 2`).
 const COUNTER_CREATE_BEES: i32 = 2;
 /// Idle re-roll denominator: `1 / maxRandomValue` chance per tick to begin a
@@ -159,8 +166,9 @@ impl ObjectEntity for HiveEntity {
         if self.dead {
             return None;
         }
-        // Frame reflects the charge level (idle = frame 0).
-        let frame = (self.counter as u16).min(NUMBER_TILE_SET - 1);
+        // Frame reflects the charge level; the last step also shows the side.
+        let faces_right = self.counter == COUNTER_CREATE_BEES && self.facing > 0;
+        let frame = (self.counter as u16 + u16::from(faces_right)).min(NUMBER_TILE_SET - 1);
         Some(RenderCommand::Blit {
             tileset: TILESET_INDEX,
             tile: TILE_BASE + frame,
@@ -187,6 +195,11 @@ impl ObjectEntity for HiveEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {

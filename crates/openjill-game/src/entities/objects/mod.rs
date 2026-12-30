@@ -286,23 +286,21 @@ mod tests {
         assert!(!entity.is_checkpoint());
     }
 
-    /// Unit under test: `is_decorative` of invisible objects.
+    /// Unit under test: `is_killable` across the object factory.
     ///
-    /// Preconditions: one object each of checkpoint (12), touch trigger (15),
-    /// both text markers (20, 21), huge letter (42) and an unknown type, plus a
-    /// rolling rock (35) as a visible counterpart.
-    ///
-    /// Invariant asserted: thrown knives pass the invisible ones only.
+    /// Invariant asserted: exactly the enemies Java marks with
+    /// `setKillabgeObject(true)` stop a thrown knife; everything else (pickups,
+    /// doors, bees, ghosts, invisible markers) lets it pass.
     #[test]
-    fn invisible_objects_do_not_stop_projectiles() {
+    fn only_the_java_killable_enemies_are_killable() {
         let cache = AssetCache::synthetic();
-        let passes = |kind| {
-            make_object_entity(kind, &synthetic_object_of_type(kind), None, &cache).is_decorative()
-        };
-        for kind in [12, 15, 20, 21, 42, 99] {
-            assert!(passes(kind), "type {kind}");
-        }
-        assert!(!passes(35));
+        let killable: Vec<u8> = (0..=99)
+            .filter(|&kind| {
+                make_object_entity(kind, &synthetic_object_of_type(kind), None, &cache)
+                    .is_killable()
+            })
+            .collect();
+        assert_eq!(killable, [22, 29, 30, 39, 45, 47, 48]);
     }
 
     /// Unit under test: `make_object_entity` for the checkpoint type id.

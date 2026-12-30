@@ -13,8 +13,8 @@
 
 use openjill_core::layout::{BLOCK_SIZE_I, ZAPHOLD_AFTER_TOUCH};
 use openjill_core::{
-    ActiveInput, BackgroundEntity, BackgroundGrid, DeathKind, MessageDispatcher, MessagePayload,
-    MessageType, ObjectEntity, Rect, RenderCommand, RuntimeState,
+    ActiveInput, BackgroundEntity, BackgroundGrid, DeathKind, MessageDispatcher, ObjectEntity,
+    Rect, RenderCommand, RuntimeState,
 };
 use openjill_data::jn::JnObject;
 
@@ -27,8 +27,6 @@ const TILE_RIGHT: u16 = 0;
 const TILE_LEFT: u16 = 1;
 const TILE_UP: u16 = 2;
 const TILE_DOWN: u16 = 3;
-/// Score awarded when the ghost is killed.
-const SCORE_VALUE: i32 = 300;
 /// Travel speed used when the JN record carries no `counter`.
 const DEFAULT_SPEED: i32 = 2;
 
@@ -60,8 +58,6 @@ pub struct GhostEntity {
     y_speed: i32,
     /// Travel speed magnitude (JN `counter`).
     speed: i32,
-    dead: bool,
-    score_dispatched: bool,
     zaphold: i32,
     pending_kill: Option<DeathKind>,
     /// The JN object record this entity was built from, re-emitted by
@@ -78,24 +74,15 @@ impl GhostEntity {
             let c = i32::from(item.counter()).abs();
             if c != 0 { c } else { DEFAULT_SPEED }
         };
-        let xs = i32::from(item.x_speed());
-        let ys = i32::from(item.y_speed());
-        // Start gliding right when the record specifies no initial direction.
-        let (x_speed, y_speed) = if xs == 0 && ys == 0 {
-            (speed, 0)
-        } else {
-            (xs, ys)
-        };
         Self {
             x: i32::from(item.x()),
             y: i32::from(item.y()),
             w,
             h,
-            x_speed,
-            y_speed,
+            // A ghost authored without a direction hovers in place.
+            x_speed: i32::from(item.x_speed()),
+            y_speed: i32::from(item.y_speed()),
             speed,
-            dead: false,
-            score_dispatched: false,
             zaphold: i32::from(item.zap_hold()),
             pending_kill: None,
             origin: item.clone(),
@@ -171,18 +158,8 @@ impl ObjectEntity for GhostEntity {
         _input: &ActiveInput,
         _state: &RuntimeState,
         backgrounds: &BackgroundGrid,
-        dispatcher: &mut MessageDispatcher,
+        _dispatcher: &mut MessageDispatcher,
     ) {
-        if self.dead {
-            if !self.score_dispatched {
-                self.score_dispatched = true;
-                dispatcher.send(
-                    MessageType::InventoryPoint,
-                    MessagePayload::Count(SCORE_VALUE),
-                );
-            }
-            return;
-        }
         if self.zaphold > 0 {
             self.zaphold -= 1;
         }
@@ -196,9 +173,6 @@ impl ObjectEntity for GhostEntity {
     }
 
     fn draw(&self) -> Option<RenderCommand> {
-        if self.dead {
-            return None;
-        }
         let tile = if self.x_speed < 0 {
             TILE_LEFT
         } else if self.x_speed > 0 {
@@ -219,51 +193,28 @@ impl ObjectEntity for GhostEntity {
     }
 
     fn on_touch(&mut self, _state: &RuntimeState, _dispatcher: &mut MessageDispatcher) {
-        if self.dead || self.zaphold > 0 {
+        if self.zaphold > 0 {
             return;
         }
         self.zaphold = ZAPHOLD_AFTER_TOUCH as i32;
         self.pending_kill = Some(DeathKind::Enemy);
     }
 
-    fn on_kill(&mut self, damage: i32, _death_kind: DeathKind) {
-        if self.dead || damage < 1 {
-            return;
-        }
-        self.dead = true;
-    }
+    /// No-op: weapons pass through ghosts (Java never marks them killable).
+    fn on_kill(&mut self, _damage: i32, _death_kind: DeathKind) {}
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
     }
 
-    fn is_dead(&self) -> bool {
-        self.dead
-    }
-
-    /// Snapshots the live ghost for a save game, or `None` once dead.
+    /// Snapshots the live ghost for a save game.
     ///
     /// Persists position, the live glide velocity, and `zap_hold`; the speed
     /// magnitude lives in the authored `counter` (preserved from the origin).
     fn snapshot(&self) -> Option<JnObject> {
-        if self.dead {
-            return None;
-        }
         let mut obj = self.origin.clone();
         obj.set_position(self.x as u16, self.y as u16);
-        // `new()` maps an authored zero velocity to `(speed, 0)`; emit the
-        // authored `(0, 0)` when the live velocity is exactly that default so
-        // the round-trip stays exact, and the live velocity otherwise.
-        let (xs, ys) = if self.x_speed == self.speed
-            && self.y_speed == 0
-            && obj.x_speed() == 0
-            && obj.y_speed() == 0
-        {
-            (obj.x_speed(), obj.y_speed())
-        } else {
-            (self.x_speed as i16, self.y_speed as i16)
-        };
-        obj.set_speed(xs, ys);
+        obj.set_speed(self.x_speed as i16, self.y_speed as i16);
         obj.set_zap_hold(self.zaphold as u16);
         Some(obj)
     }
@@ -321,8 +272,6 @@ mod tests {
             x_speed: xs,
             y_speed: ys,
             speed: 2,
-            dead: false,
-            score_dispatched: false,
             zaphold: 0,
             pending_kill: None,
             origin: openjill_data::jn::JnObject::spawned(53, x as u16, y as u16, 16, 16),
@@ -362,5 +311,17 @@ mod tests {
         // It advanced right, then on hitting the wall turned downward.
         assert!(g.x > start_x, "ghost glided along the corridor");
         assert!(g.y > 16, "ghost turned down at the corridor boundary");
+    }
+
+    /// A ghost authored without a direction stays where it is.
+    #[test]
+    fn ghost_without_direction_hovers() {
+        let bg = grid(5, 5, |_, _| 0);
+        let item = openjill_data::jn::JnObject::spawned(53, 16, 16, 16, 16);
+        let mut g = GhostEntity::new(&item, &AssetCache::synthetic());
+        for _ in 0..10 {
+            tick(&mut g, &bg);
+        }
+        assert_eq!((g.x, g.y), (16, 16));
     }
 }

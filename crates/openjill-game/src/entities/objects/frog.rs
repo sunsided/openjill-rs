@@ -37,11 +37,10 @@ const FRAMES_PER_DIR: u16 = 3;
 ///
 /// REVERSE-ENGINEERED: `FrogManager.xSpeedMax = 4` in `object_conf.json`.
 const X_SPEED: i32 = 4;
-/// Score awarded when the frog is killed.
+/// Score awarded for the kill.
 ///
-/// REVERSE-ENGINEERED: `FrogManager.point = 15` in `object_conf.json`
-/// (rounded up to 100 in the Rust port).
-const SCORE_VALUE: i32 = 100;
+/// REVERSE-ENGINEERED: `FrogManager.point = 15` in `object_conf.json`.
+const SCORE_VALUE: i32 = 15;
 /// Ticks on floor before jumping.
 ///
 /// REVERSE-ENGINEERED: `FrogManager.counterBeforeJump = 17` in
@@ -247,6 +246,11 @@ impl ObjectEntity for FrogEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {

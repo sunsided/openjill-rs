@@ -23,6 +23,11 @@ const BASE_TILE: u16 = 6;
 /// Number of animation frames (matches `RedKeyManager.numberTileSet = 4`).
 const FRAME_COUNT: u16 = 4;
 
+/// Score awarded for the pickup.
+///
+/// REVERSE-ENGINEERED: `RedKeyManager.point = 23` in `object_conf.json`.
+const POINTS: i32 = 23;
+
 /// Red key pickup entity.
 pub struct RedKeyEntity {
     /// World X position in pixels.
@@ -97,6 +102,7 @@ impl ObjectEntity for RedKeyEntity {
             MessageType::InventoryItem,
             MessagePayload::InventoryItem(InventoryItemPayload::add(InventoryObject::RedKey)),
         );
+        dispatcher.send(MessageType::InventoryPoint, MessagePayload::Count(POINTS));
         self.removed = true;
     }
 

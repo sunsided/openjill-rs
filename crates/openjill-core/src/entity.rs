@@ -151,7 +151,7 @@ pub trait ObjectEntity: Send {
     /// (e.g. a thrown knife / bullet) that should damage enemies on overlap.
     ///
     /// Used by the level loop's projectile-vs-enemy hit pass to route
-    /// damage from the projectile to any non-player non-projectile object
+    /// damage from the projectile to any [`Self::is_killable`] object
     /// whose bounding box overlaps, mirroring the Java reference's
     /// bullet-vs-enemy collision dispatch.
     fn is_projectile(&self) -> bool {
@@ -171,16 +171,21 @@ pub trait ObjectEntity: Send {
         false
     }
 
-    /// Returns `true` when thrown projectiles must pass through this object:
-    /// cosmetic entities (e.g. a scatter particle from an enemy death burst)
-    /// and invisible ones (checkpoints, touch triggers, text markers).
+    /// Returns `true` when the player's weapons can hurt this object; they pass
+    /// through everything else.
     ///
-    /// The level loop's projectile-vs-enemy hit pass uses this to skip
-    /// decorative targets so a player-thrown projectile resting at the
-    /// burst origin does not instantly reap every newly spawned
-    /// particle on the next overlap tick.
-    fn is_decorative(&self) -> bool {
+    /// Mirrors Java `isKillableObject`, which only some enemies switch on.
+    fn is_killable(&self) -> bool {
         false
+    }
+
+    /// Returns the health points a touch costs the player when it arms
+    /// [`Self::take_player_kill`].
+    ///
+    /// Mirrors `killForce` in the Java `object_conf.json`; read before
+    /// [`Self::on_touch`].
+    fn touch_damage(&self) -> i32 {
+        1
     }
 
     /// Returns `true` when this object has signalled that it should be removed

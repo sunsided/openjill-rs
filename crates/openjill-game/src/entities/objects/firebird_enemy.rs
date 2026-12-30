@@ -40,10 +40,10 @@ const TILE_BASE_LEFT: u16 = 4;
 /// REVERSE-ENGINEERED. Verified at construction by
 /// [`AssetCache::assert_tile_subset`].
 const NUMBER_TILE_SET: u16 = 4;
-/// Score awarded when the firebird is killed.
+/// Score awarded for the kill.
 ///
-/// REVERSE-ENGINEERED.
-const SCORE_VALUE: i32 = 300;
+/// REVERSE-ENGINEERED: `FirebirdManager.point = 4` in `object_conf.json`.
+const SCORE_VALUE: i32 = 4;
 /// Default horizontal speed when the JN record's `x_speed` is zero.
 ///
 /// REVERSE-ENGINEERED.
@@ -168,6 +168,8 @@ impl ObjectEntity for FirebirdEnemyEntity {
         // the firebird and a fixed 8-direction spread of
         // `ScatterParticleEntity` spawns gives the visual burst.
         self.dead = true;
+        // Java pays points only for a weapon kill, not for the crash.
+        self.score_dispatched = true;
         crate::entities::objects::scatter_particle::spawn_burst_at(
             self.x + self.w / 2,
             self.y + self.h / 2,
@@ -184,6 +186,11 @@ impl ObjectEntity for FirebirdEnemyEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {

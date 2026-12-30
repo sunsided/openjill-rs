@@ -25,8 +25,14 @@ use crate::asset_cache::AssetCache;
 const TILESET_INDEX: u8 = 38;
 const TILE_BASE: u16 = 0;
 const NUMBER_TILE_SET: u16 = 4;
-const X_SPEED: i32 = 4;
-const SCORE_VALUE: i32 = 200;
+/// Walk speed of a crab authored without one.
+///
+/// REVERSE-ENGINEERED: `CrabManager.defaultMvtSize = 2` in `object_conf.json`.
+const X_SPEED: i32 = 2;
+/// Score awarded for the kill.
+///
+/// REVERSE-ENGINEERED: `CrabManager.point = 2` in `object_conf.json`.
+const SCORE_VALUE: i32 = 2;
 /// Vertical climb speed (`downUpMvtSize = 2`).
 const CLIMB_SPEED: i32 = 2;
 /// 1-in-N per-tick chance to start climbing while on a vine.
@@ -189,6 +195,11 @@ impl ObjectEntity for CrabEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {

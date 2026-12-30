@@ -518,3 +518,53 @@ fn every_lift_carries_the_player_down_and_up() {
     }
     assert!(tested > 0, "episode 1 has lifts at the top of their shaft");
 }
+
+/// Unit under test: the sprite choice of every object entity.
+///
+/// Preconditions: every object of every level is built alone in its level and
+/// ticked long enough to run through its animation; bees also start from a
+/// hive.
+///
+/// Invariants asserted: each drawn tile exists in `JILL1.SHA`.  The renderer
+/// skips missing tiles silently, which once made bees invisible.
+#[test]
+fn every_object_sprite_exists_in_the_tileset() {
+    use openjill_core::{BackgroundGrid, MessageDispatcher, ObjectEntity, Rect, RenderCommand};
+    use openjill_game::entities::objects::{bees::BeesEntity, make_object_entity};
+
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut entities: Vec<(String, Box<dyn ObjectEntity>)> =
+        vec![("hive bee".into(), Box::new(BeesEntity::spawn_at(300, 300)))];
+    for (file, jn) in &levels {
+        for obj in jn.objects() {
+            let kind = obj.object_type();
+            entities.push((
+                format!("{file} type {kind}"),
+                make_object_entity(kind, obj, None, &cache),
+            ));
+        }
+    }
+    let grid = BackgroundGrid::new(Vec::new());
+    for (case, entity) in &mut entities {
+        for tick in 0..60 {
+            // The player circles the object, so both facings are drawn.
+            entity.observe_player(Rect::new(if tick < 30 { 0 } else { 2000 }, 0, 16, 32));
+            for command in entity.draw_multi() {
+                if let RenderCommand::Blit { tileset, tile, .. } = command {
+                    assert!(
+                        tile < cache.tile_count(tileset),
+                        "{case}: no tile {tile} in tileset {tileset}"
+                    );
+                }
+            }
+            entity.update(
+                &ActiveInput::new(),
+                &RuntimeState::new(),
+                &grid,
+                &mut MessageDispatcher::new(),
+            );
+        }
+    }
+}

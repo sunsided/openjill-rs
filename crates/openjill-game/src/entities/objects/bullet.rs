@@ -251,9 +251,10 @@ impl ObjectEntity for BulletEntity {
 
     /// Returns `true` so the level loop's projectile-vs-enemy hit pass
     /// can identify this object as a player-spawned projectile that
-    /// should damage enemies on overlap.
+    /// should damage enemies on overlap.  A knife lying on the ground hurts
+    /// nothing (Java `statecountNoMoveNoHit`).
     fn is_projectile(&self) -> bool {
-        true
+        self.state_count != NO_MOVE_NO_HIT
     }
 
     /// Returns `true` so the boomerang state machine keeps advancing

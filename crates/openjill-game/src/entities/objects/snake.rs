@@ -35,8 +35,10 @@ const MIDDLE_W: i32 = 8;
 const BODY_H: i32 = 4;
 /// Horizontal patrol speed in pixels per tick.
 const X_SPEED: i32 = 3;
-/// Score awarded when the snake finally dies (`point = 35`).
-const SCORE_VALUE: i32 = 100;
+/// Score awarded for the kill.
+///
+/// REVERSE-ENGINEERED: `SnakeManager.point = 35` in `object_conf.json`.
+const SCORE_VALUE: i32 = 35;
 /// Recoil cooldown after a hit (`stateWhenTouch = 16`); the snake is immune
 /// while it counts back down to zero.
 const STATE_WHEN_TOUCH: i32 = 16;
@@ -235,6 +237,11 @@ impl ObjectEntity for SnakeEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {

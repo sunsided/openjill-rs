@@ -4,7 +4,8 @@
 //! patrol; reverses at walls and gaps; kills player on contact.
 //!
 //! Tileset/tile from `object_conf.json`: `tileSet = 10`, `tile = 0`,
-//! `numberTileSet = 4` (tiles 0-9 total; 0-3 used for walk cycle).
+//! `numberTileSet = 10`: walk frames 0-3 and turn frame 4 facing right, then
+//! 5-8 and 9 facing left.
 //! SHA `header[10]` confirms: 10 tiles, 32×16 px each.
 
 use openjill_core::layout::ZAPHOLD_AFTER_TOUCH;
@@ -20,28 +21,26 @@ use crate::asset_cache::AssetCache;
 /// SHA tileset that owns the giant-ant frames.
 ///
 /// REVERSE-ENGINEERED: `GiantAntManager.tileSet = 10` in `object_conf.json`.
-/// Tileset 10 carries 10 tiles total; the Rust port animates the first 4.
-/// The Java reference's `numberTileSet = 10` corresponds to the full
-/// tileset, but the visible giant-ant walk cycle is 4 frames. Future
-/// engine config file should expose this.
 const TILESET_INDEX: u8 = 10;
 /// Base tile index within [`TILESET_INDEX`].
 ///
 /// REVERSE-ENGINEERED: `GiantAntManager.tile = 0` in `object_conf.json`.
 const TILE_BASE: u16 = 0;
-/// Number of animation frames cycled by the giant-ant sprite.
+/// Tiles per direction: the walk cycle, then one turn frame.
 ///
-/// REVERSE-ENGINEERED: verified at construction by
-/// [`AssetCache::assert_tile_subset`].
-const NUMBER_TILE_SET: u16 = 4;
+/// REVERSE-ENGINEERED: half of `GiantAntManager.numberTileSet = 10` in
+/// `object_conf.json`.
+const TILES_PER_SIDE: u16 = 5;
+/// Frames of the walk cycle; also the index of the turn frame.
+const WALK_FRAMES: u16 = TILES_PER_SIDE - 1;
 /// Horizontal patrol speed in pixels per tick.
 ///
 /// REVERSE-ENGINEERED.
 const X_SPEED: i32 = 4;
-/// Score awarded when the giant ant is killed.
+/// Score awarded for the kill.
 ///
-/// REVERSE-ENGINEERED.
-const SCORE_VALUE: i32 = 200;
+/// REVERSE-ENGINEERED: `GiantAntManager.point = 6` in `object_conf.json`.
+const SCORE_VALUE: i32 = 6;
 /// Ticks the ant pauses after turning at a wall/gap (`stateTurn = 2`).
 const TURN_PAUSE: i32 = 2;
 
@@ -68,8 +67,8 @@ impl GiantAntEntity {
     pub fn new(item: &JnObject, cache: &AssetCache) -> Self {
         cache.assert_tile_subset(
             TILESET_INDEX,
-            TILE_BASE + NUMBER_TILE_SET,
-            "GiantAntEntity NUMBER_TILE_SET",
+            TILE_BASE + 2 * TILES_PER_SIDE,
+            "GiantAntEntity TILES_PER_SIDE",
         );
         let (w, h) = sprite_dims(cache, TILESET_INDEX);
         let jn_h = i32::from(item.height());
@@ -142,7 +141,7 @@ impl ObjectEntity for GiantAntEntity {
             self.counter = 0;
         }
         self.counter += 1;
-        if self.counter >= NUMBER_TILE_SET as i32 {
+        if self.counter >= i32::from(WALK_FRAMES) {
             self.counter = 0;
         }
     }
@@ -151,7 +150,13 @@ impl ObjectEntity for GiantAntEntity {
         if self.dead {
             return None;
         }
-        let frame = (self.counter as u16).min(NUMBER_TILE_SET - 1);
+        let side = if self.x_speed > 0 { 0 } else { TILES_PER_SIDE };
+        let frame = side
+            + if self.turn_pause > 0 {
+                WALK_FRAMES
+            } else {
+                (self.counter as u16).min(WALK_FRAMES - 1)
+            };
         Some(RenderCommand::Blit {
             tileset: TILESET_INDEX,
             tile: TILE_BASE + frame,
@@ -179,6 +184,11 @@ impl ObjectEntity for GiantAntEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {
@@ -280,5 +290,23 @@ mod tests {
             X_SPEED as i16,
             "snapshot must keep the live reversed direction, not the authored one"
         );
+    }
+
+    /// The ant shows left-facing walk tiles when marching left and a turn tile
+    /// while it pauses.
+    #[test]
+    fn sprite_follows_direction_and_turn() {
+        let mut item = JnObject::spawned(29, 64, 96, 16, 16);
+        item.set_speed(-X_SPEED as i16, 0);
+        let mut ant = GiantAntEntity::new(&item, &AssetCache::synthetic());
+        let tile = |ant: &GiantAntEntity| match ant.draw() {
+            Some(RenderCommand::Blit { tile, .. }) => tile,
+            other => panic!("expected a sprite, got {other:?}"),
+        };
+        assert_eq!(tile(&ant), TILES_PER_SIDE);
+        ant.turn_pause = 1;
+        assert_eq!(tile(&ant), 2 * TILES_PER_SIDE - 1);
+        ant.x_speed = X_SPEED;
+        assert_eq!(tile(&ant), WALK_FRAMES);
     }
 }

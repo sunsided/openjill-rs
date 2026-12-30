@@ -60,10 +60,10 @@ const NUMBER_TILE_SET: u16 = 4;
 ///
 /// REVERSE-ENGINEERED.
 const X_SPEED: i32 = 3;
-/// Score awarded when the gator is killed.
+/// Score awarded for the kill.
 ///
-/// REVERSE-ENGINEERED.
-const SCORE_VALUE: i32 = 200;
+/// REVERSE-ENGINEERED: `GatorManager.point = 3` in `object_conf.json`.
+const SCORE_VALUE: i32 = 3;
 
 pub struct GatorEntity {
     x: i32,
@@ -206,6 +206,11 @@ impl ObjectEntity for GatorEntity {
 
     fn bounding_box(&self) -> Rect {
         Rect::new(self.x, self.y, self.w, self.h)
+    }
+
+    /// Weapons hurt this enemy (Java `setKillabgeObject(true)`).
+    fn is_killable(&self) -> bool {
+        true
     }
 
     fn is_dead(&self) -> bool {
