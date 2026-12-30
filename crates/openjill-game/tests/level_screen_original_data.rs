@@ -4,7 +4,9 @@
 
 use assert2::check;
 use openjill_core::runtime::RuntimeState;
-use openjill_core::{ActiveInput, InputCommand, InventoryObject, MessageDispatcher, ScreenHandler};
+use openjill_core::{
+    ActiveInput, InputCommand, InventoryObject, MessageDispatcher, RenderCommand, ScreenHandler,
+};
 use openjill_data::DataDirectory;
 use openjill_data::episode;
 use openjill_data::jn::{JnFile, JnObject};
@@ -244,7 +246,7 @@ fn snapshot_keeps_every_background_cell() {
     let directory = DataDirectory::new(&data_dir);
     let cache = AssetCache::load(&directory, &episode::JILL1).expect("assets load");
     for file in [
-        "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1",
+        "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1", "50.JN1",
     ] {
         let path = directory
             .resolve_path_case_insensitive(file)
@@ -269,8 +271,8 @@ fn snapshot_keeps_every_background_cell() {
 }
 
 /// Level files of episode 1 that hold switches, triggers, walls, doors, or lifts.
-const MECHANISM_FILES: [&str; 7] = [
-    "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1",
+const MECHANISM_FILES: [&str; 8] = [
+    "MAP.JN1", "1.JN1", "2.JN1", "3.JN1", "4.JN1", "6.JN1", "9.JN1", "50.JN1",
 ];
 /// JN object type of a touch trigger.
 const TOUCH_TRIGGER: u8 = 15;
@@ -721,4 +723,47 @@ fn torch_flames_burn_the_player() {
     }
     assert!(seen.contains(&31) && seen.contains(&37), "saw {seen:?}");
     assert!(play.state.health <= 2, "health {}", play.state.health);
+}
+
+/// Unit under test: the text layer inside `LevelScreen::tick`.
+///
+/// Preconditions: the player is placed on a text object or huge letter.
+///
+/// Invariants asserted: every text of every level is drawn with its string, and
+/// every huge letter with its tile, when the view is there.
+#[test]
+fn every_level_text_is_drawn() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let mut seen = 0;
+    for (file, jn) in &levels {
+        for sign in jn.objects() {
+            if ![20, 21, 42].contains(&sign.object_type()) {
+                continue;
+            }
+            let wanted = sign
+                .string_index()
+                .and_then(|index| jn.strings().get(index))
+                .map_or("", |entry| entry.value());
+            if wanted.is_empty() && sign.object_type() != 42 {
+                continue;
+            }
+            seen += 1;
+            let mut play = Playtest::at(jn, &cache, sign);
+            let commands = play
+                .screen
+                .tick(&ActiveInput::new(), &mut play.state)
+                .commands;
+            let drawn = commands.iter().any(|command| match command {
+                RenderCommand::DrawText { text, .. } => text == wanted,
+                RenderCommand::Blit { tileset, tile, .. } => {
+                    (*tileset, *tile) == (33, sign.x_speed() as u16)
+                }
+                _ => false,
+            });
+            assert!(drawn, "{file}: {wanted:?} at {}, {}", sign.x(), sign.y());
+        }
+    }
+    assert!(seen > 40, "only {seen} texts found");
 }

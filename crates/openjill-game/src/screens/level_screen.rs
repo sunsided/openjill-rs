@@ -43,6 +43,7 @@ use crate::entities::objects::{
     HitFireEntity, PlayerEntity, ScatterParticleEntity,
 };
 use crate::entities::{make_background_entity, make_object_entity};
+use crate::screens::jn_object_layer::render_jn_text_layer;
 use crate::screens::push_typed;
 use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
 
@@ -1480,6 +1481,12 @@ impl LevelScreen {
     fn render_dynamic_status(&self, state: &RuntimeState) -> Vec<RenderCommand> {
         let mut commands = Vec::new();
 
+        // The map label shows the level number inside a level.
+        let place = if self.level_number == MAP_LEVEL {
+            String::from("map")
+        } else {
+            self.level_number.to_string()
+        };
         // Static inventory-area labels from inventory_conf.json `text` array.
         // These are level-screen-specific: drawn on top of the Jill portrait
         // but not shown on Map or Start-Menu screens.
@@ -1496,7 +1503,12 @@ impl LevelScreen {
                 LEVEL_LABEL_Y_INV,
                 LEVEL_LABEL_COLOR,
             ),
-            ("map", MAP_LABEL_X_INV, MAP_LABEL_Y_INV, MAP_LABEL_COLOR),
+            (
+                place.as_str(),
+                MAP_LABEL_X_INV,
+                MAP_LABEL_Y_INV,
+                MAP_LABEL_COLOR,
+            ),
             (
                 "score",
                 SCORE_LABEL_X_INV,
@@ -1510,6 +1522,7 @@ impl LevelScreen {
                 y: INVENTORY_AREA_Y + y_inv,
                 color_index: color,
                 font: FontSize::Small,
+                clip: None,
             });
         }
 
@@ -1522,6 +1535,7 @@ impl LevelScreen {
                 y: GAME_AREA_Y + 2,
                 color_index: 4,
                 font: FontSize::Small,
+                clip: None,
             });
         }
 
@@ -1582,6 +1596,7 @@ impl LevelScreen {
             y: INVENTORY_AREA_Y + SCORE_Y_INV,
             color_index: SCORE_COLOR,
             font: FontSize::Small,
+            clip: None,
         });
 
         // Inventory item grid: erase the grid block and blit each carried
@@ -2002,6 +2017,12 @@ impl ScreenHandler for LevelScreen {
         let obj_commands = self.draw_objects();
 
         commands.extend(bg_commands);
+        commands.extend(render_jn_text_layer(
+            &self.jn,
+            self.viewport_x,
+            self.viewport_y,
+            GAME_AREA_CLIP,
+        ));
         commands.extend(obj_commands);
 
         // Dynamic status-bar overlay sits on top of the game-area commands so
@@ -2513,6 +2534,7 @@ fn render_message_box(text: &[String]) -> Vec<RenderCommand> {
             y: text_origin_y + (line_index as i32) * MESSAGE_LINE_HEIGHT,
             color_index: layout.text_color,
             font: FontSize::Small,
+            clip: None,
         });
     }
     commands

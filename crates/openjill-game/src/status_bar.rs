@@ -205,6 +205,7 @@ fn parse_text_entry_offset(
         y,
         color_index,
         font,
+        clip: None,
     })
 }
 
@@ -308,6 +309,7 @@ fn parse_control_text_entry(entry: &serde_json::Value, dx: i32, dy: i32) -> Opti
         y,
         color_index,
         font: FontSize::Small,
+        clip: None,
     })
 }
 
@@ -330,6 +332,7 @@ fn parse_text_entry(entry: &serde_json::Value, font: FontSize) -> Option<RenderC
         y,
         color_index,
         font,
+        clip: None,
     })
 }
 
@@ -411,6 +414,7 @@ pub(crate) fn message_bar_commands(text: &str) -> [RenderCommand; 2] {
             y: MESSAGE_BAR_Y + STATUS_BAR_TEXT_Y_OFFSET,
             color_index: STATUS_BAR_TEXT_COLOR,
             font: FontSize::Small,
+            clip: None,
         },
     ]
 }

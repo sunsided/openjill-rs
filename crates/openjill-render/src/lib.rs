@@ -701,6 +701,7 @@ fn draw_text_colorized_indexed(
     y: i32,
     font: &ShaFontTiles,
     color_index: u8,
+    clip: Option<ClipRect>,
 ) {
     let mut cursor_x = x;
     for character in text.chars() {
@@ -721,7 +722,9 @@ fn draw_text_colorized_indexed(
                 }
 
                 let glyph_index = glyph_y * usize::from(glyph.width) + glyph_x;
-                if glyph.pixels[glyph_index] == 0 {
+                if glyph.pixels[glyph_index] == 0
+                    || clip.is_some_and(|clip| !clip.contains(target_x, target_y))
+                {
                     continue;
                 }
 
@@ -865,6 +868,7 @@ fn execute_commands_on_framebuffer(
                 y,
                 color_index,
                 font,
+                clip,
             } => {
                 let selected = match font {
                     FontSize::Small => small_font.as_ref().or(big_font.as_ref()),
@@ -880,7 +884,7 @@ fn execute_commands_on_framebuffer(
                     let bright = color_index
                         .saturating_add(TEXT_COLOR_BRIGHT_SHIFT)
                         .min(BRIGHT_EGA_MAX);
-                    draw_text_colorized_indexed(framebuffer, text, *x, *y, f, bright);
+                    draw_text_colorized_indexed(framebuffer, text, *x, *y, f, bright, *clip);
                 }
             }
             RenderCommand::FillRect {
@@ -1204,7 +1208,7 @@ mod tests {
             .expect("font tileset should decode successfully");
         let mut framebuffer = [0_u8; FRAMEBUFFER_PIXELS];
 
-        draw_text_colorized_indexed(&mut framebuffer, "\né", 2, 4, &font, 7);
+        draw_text_colorized_indexed(&mut framebuffer, "\né", 2, 4, &font, 7, None);
 
         assert_eq!(framebuffer[4 * FRAMEBUFFER_WIDTH + 2], 7);
         assert_eq!(framebuffer[4 * FRAMEBUFFER_WIDTH + 3], 7);
@@ -1229,7 +1233,7 @@ mod tests {
             .expect("font tileset should decode successfully");
         let mut framebuffer = [0_u8; FRAMEBUFFER_PIXELS];
 
-        draw_text_colorized_indexed(&mut framebuffer, "!", 10, 3, &font, 12);
+        draw_text_colorized_indexed(&mut framebuffer, "!", 10, 3, &font, 12, None);
 
         assert_eq!(framebuffer[3 * FRAMEBUFFER_WIDTH + 10], 12);
         assert_eq!(framebuffer[3 * FRAMEBUFFER_WIDTH + 11], 0);
@@ -1446,6 +1450,7 @@ mod tests {
             y: 6,
             color_index: 5,
             font: FontSize::Small,
+            clip: None,
         }];
         let mut fb = [0_u8; FRAMEBUFFER_PIXELS];
 
@@ -1477,11 +1482,41 @@ mod tests {
             y: 6,
             color_index: 12,
             font: FontSize::Small,
+            clip: None,
         }];
         let mut fb = [0_u8; FRAMEBUFFER_PIXELS];
 
         execute_commands_on_framebuffer(&mut fb, &commands, &sha);
 
         assert_eq!(fb[6 * FRAMEBUFFER_WIDTH + 4], super::BRIGHT_EGA_MAX);
+    }
+
+    /// Unit under test: the `clip` rectangle of `RenderCommand::DrawText`.
+    ///
+    /// Invariant asserted: a glyph pixel outside the rectangle is not drawn, and
+    /// one inside is.
+    #[test]
+    fn execute_commands_on_framebuffer_draw_text_respects_clip() {
+        let mut tiles = ascii_indexed_glyph_table();
+        tiles[usize::from(b'!')] = (1, 1, 0, vec![9_u8]);
+        let sha = parse_synthetic_sha_with_owned_font_tiles(&tiles);
+        for (clip_x, expected) in [(4, 13), (5, 0)] {
+            let commands = [RenderCommand::DrawText {
+                text: "!".to_owned(),
+                x: 4,
+                y: 6,
+                color_index: 5,
+                font: FontSize::Small,
+                clip: Some(super::ClipRect {
+                    x: clip_x,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                }),
+            }];
+            let mut fb = [0_u8; FRAMEBUFFER_PIXELS];
+            execute_commands_on_framebuffer(&mut fb, &commands, &sha);
+            assert_eq!(fb[6 * FRAMEBUFFER_WIDTH + 4], expected);
+        }
     }
 }

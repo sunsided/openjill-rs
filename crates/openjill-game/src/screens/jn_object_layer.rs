@@ -20,17 +20,15 @@
 //!   Used by the start menu's "THIS GAME IS / SHAREWARE" notice.
 //! - type 21 - big-font `TextTileManager` text.
 //!   Used elsewhere in `INTRO.JN1` (title / credit screens).
+//! - type 42 - huge decorative letters.
 //!
 //! Other object types intersecting the viewport are silently skipped;
 //! enemy AI, projectiles, checkpoints, doors, lifts, and other
 //! interactive object types belong to the per-screen object entity
 //! loop rather than to this static draw helper.
 
-use openjill_core::layout::{GAME_AREA_H, GAME_AREA_W, GAME_AREA_X, GAME_AREA_Y};
-use openjill_core::{FontSize, RenderCommand};
+use openjill_core::{ClipRect, FontSize, RenderCommand};
 use openjill_data::jn::{JnFile, JnObject};
-
-use crate::status_bar::GAME_AREA_CLIP;
 
 /// JN object type for the player / static-pose Jill sprite.
 ///
@@ -46,8 +44,7 @@ const OBJ_TYPE_PLAYER: u8 = 0;
 /// `SMALL_TEXT = 20`).  The string-stack entry pointed at by the
 /// object record carries the visible payload; `x_speed` is the
 /// foreground palette index and `y_speed` is the background index
-/// (treated here as transparent because the indexed `DrawText`
-/// renderer does not support an opaque background fill).
+/// (`-1` = none).
 const OBJ_TYPE_SMALL_TEXT: u8 = 20;
 
 /// JN object type for a big-font text record (`TextTileManager` /
@@ -82,52 +79,83 @@ const PLAYER_TILE_STAND_MIDDLE: u16 = 16;
 /// already applies after the `TEXT_COLOR_BRIGHT_SHIFT`.
 const MAX_TEXT_COLOR: i16 = 7;
 
-/// Renders the visible portion of a JN object layer using the static
-/// dispatch table documented at the module level.
+/// JN object type for a huge decorative letter (`HugeLetterTileManager`).
+const OBJ_TYPE_HUGE_LETTER: u8 = 42;
+
+/// SHA tileset with the huge letters; `x_speed` selects the tile.
+///
+/// REVERSE-ENGINEERED: `HugeLetterTileManager.init` in the Java reference.
+const HUGE_LETTER_TILESET: u8 = 33;
+
+/// Renders the texts and the static Jill sprite of a JN object layer that are
+/// visible inside `area`.
 ///
 /// `offset_x` and `offset_y` follow the same sign convention as
 /// [`crate::screens::intro_background::render_intro_background`]: a
 /// negative value shifts the camera left/up, revealing world content
-/// at `(-offset_x, -offset_y)`.  Object records whose bounding box
-/// intersects the game-area viewport are translated into framebuffer
-/// space and dispatched to per-type emitters; off-screen and
-/// unsupported records produce no commands.
-pub fn render_jn_object_layer(jn: &JnFile, offset_x: i32, offset_y: i32) -> Vec<RenderCommand> {
-    let view_x0 = -offset_x;
-    let view_y0 = -offset_y;
-    let view_x1 = view_x0 + GAME_AREA_W as i32;
-    let view_y1 = view_y0 + GAME_AREA_H as i32;
+/// at `(-offset_x, -offset_y)`.
+pub fn render_jn_object_layer(
+    jn: &JnFile,
+    offset_x: i32,
+    offset_y: i32,
+    area: ClipRect,
+) -> Vec<RenderCommand> {
+    let mut commands = render_jn_text_layer(jn, offset_x, offset_y, area);
+    commands.extend(
+        visible_objects(jn, offset_x, offset_y, area)
+            .filter(|(obj, ..)| obj.object_type() == OBJ_TYPE_PLAYER)
+            .map(|(_, x, y)| render_player_stand(x, y, area)),
+    );
+    commands
+}
 
+/// Renders the visible texts and huge letters of a JN object layer.
+///
+/// Levels draw them between the background and the other objects, like the Java
+/// `writeOnBackGround` flag does.
+pub fn render_jn_text_layer(
+    jn: &JnFile,
+    offset_x: i32,
+    offset_y: i32,
+    area: ClipRect,
+) -> Vec<RenderCommand> {
     let mut commands = Vec::new();
-    for obj in jn.objects() {
-        let ox = i32::from(obj.x());
-        let oy = i32::from(obj.y());
-        let ow = i32::from(obj.width());
-        let oh = i32::from(obj.height());
-
-        if ox + ow <= view_x0 || ox >= view_x1 || oy + oh <= view_y0 || oy >= view_y1 {
-            continue;
-        }
-
-        let fb_x = GAME_AREA_X + (ox - view_x0);
-        let fb_y = GAME_AREA_Y + (oy - view_y0);
-
+    for (obj, x, y) in visible_objects(jn, offset_x, offset_y, area) {
         match obj.object_type() {
-            OBJ_TYPE_PLAYER => commands.push(render_player_stand(fb_x, fb_y)),
             OBJ_TYPE_SMALL_TEXT => {
-                if let Some(cmd) = render_text(jn, obj, fb_x, fb_y, FontSize::Small) {
-                    commands.push(cmd);
-                }
+                commands.extend(render_text(jn, obj, x, y, FontSize::Small, area))
             }
-            OBJ_TYPE_BIG_TEXT => {
-                if let Some(cmd) = render_text(jn, obj, fb_x, fb_y, FontSize::Big) {
-                    commands.push(cmd);
-                }
-            }
+            OBJ_TYPE_BIG_TEXT => commands.extend(render_text(jn, obj, x, y, FontSize::Big, area)),
+            OBJ_TYPE_HUGE_LETTER => commands.push(RenderCommand::Blit {
+                tileset: HUGE_LETTER_TILESET,
+                tile: obj.x_speed().max(0) as u16,
+                x,
+                y,
+                opaque: false,
+                clip: Some(area),
+            }),
             _ => {}
         }
     }
     commands
+}
+
+/// Iterates the objects that overlap `area`, with their framebuffer position.
+fn visible_objects(
+    jn: &JnFile,
+    offset_x: i32,
+    offset_y: i32,
+    area: ClipRect,
+) -> impl Iterator<Item = (&JnObject, i32, i32)> {
+    jn.objects().iter().filter_map(move |obj| {
+        let x = area.x + i32::from(obj.x()) + offset_x;
+        let y = area.y + i32::from(obj.y()) + offset_y;
+        let visible = x + i32::from(obj.width()) > area.x
+            && x < area.x + area.width as i32
+            && y + i32::from(obj.height()) > area.y
+            && y < area.y + area.height as i32;
+        visible.then_some((obj, x, y))
+    })
 }
 
 /// Emits the static stand-pose Jill sprite at `(x, y)`.
@@ -139,49 +167,62 @@ pub fn render_jn_object_layer(jn: &JnFile, offset_x: i32, offset_y: i32) -> Vec<
 /// fixed to a single tile so the start menu does not depend on the
 /// player state machine.
 ///
-/// The returned `Blit` carries [`GAME_AREA_CLIP`] so a stand sprite
-/// straddling the game-area edge cannot bleed past it into the
-/// surrounding status-bar frame, matching the per-command clip
-/// `LevelScreen::translate_object_command` already applies on its
-/// gameplay draw path.
-fn render_player_stand(x: i32, y: i32) -> RenderCommand {
+/// The returned `Blit` is clipped to `area` so a stand sprite straddling its
+/// edge cannot bleed into the surrounding status-bar frame.
+fn render_player_stand(x: i32, y: i32, area: ClipRect) -> RenderCommand {
     RenderCommand::Blit {
         tileset: PLAYER_TILESET,
         tile: PLAYER_TILE_STAND_MIDDLE,
         x,
         y,
         opaque: false,
-        clip: Some(GAME_AREA_CLIP),
+        clip: Some(area),
     }
 }
 
-/// Resolves the string-stack payload for a text-tile object and emits
-/// a [`RenderCommand::DrawText`].
+/// Resolves the string-stack payload of a text object and emits its
+/// [`RenderCommand::DrawText`], on a colored bar when `y_speed` names a color.
 ///
-/// Returns `None` when the object has no associated string entry or
-/// its string index points past the end of the parsed string stack;
-/// both cases are treated as malformed records and skipped silently.
+/// Returns nothing when the object has no associated string entry or its string
+/// index points past the end of the parsed string stack; both cases are treated
+/// as malformed records and skipped silently.
 fn render_text(
     jn: &JnFile,
     obj: &JnObject,
     x: i32,
     y: i32,
     font: FontSize,
-) -> Option<RenderCommand> {
-    let string_index = obj.string_index()?;
-    let entry = jn.strings().get(string_index)?;
-    let text = entry.value().to_string();
+    area: ClipRect,
+) -> Vec<RenderCommand> {
+    let text = obj
+        .string_index()
+        .and_then(|index| jn.strings().get(index))
+        .map_or("", |entry| entry.value());
     if text.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let color_index = obj.x_speed().clamp(0, MAX_TEXT_COLOR) as u8;
-    Some(RenderCommand::DrawText {
-        text,
+    let mut commands = Vec::new();
+    if obj.y_speed() >= 0 {
+        let (left, top) = (x.max(area.x), y.max(area.y));
+        let right = (x + i32::from(obj.width())).min(area.x + area.width as i32);
+        let bottom = (y + i32::from(obj.height())).min(area.y + area.height as i32);
+        commands.push(RenderCommand::FillRect {
+            x: left,
+            y: top,
+            width: (right - left).max(0) as u32,
+            height: (bottom - top).max(0) as u32,
+            color: obj.y_speed().min(MAX_TEXT_COLOR) as u8,
+        });
+    }
+    commands.push(RenderCommand::DrawText {
+        text: text.to_string(),
         x,
         y,
-        color_index,
+        color_index: obj.x_speed().clamp(0, MAX_TEXT_COLOR) as u8,
         font,
-    })
+        clip: Some(area),
+    });
+    commands
 }
 
 #[cfg(test)]
@@ -190,6 +231,7 @@ mod tests {
         MAX_TEXT_COLOR, OBJ_TYPE_BIG_TEXT, OBJ_TYPE_PLAYER, OBJ_TYPE_SMALL_TEXT,
         PLAYER_TILE_STAND_MIDDLE, PLAYER_TILESET, render_jn_object_layer,
     };
+    use crate::status_bar::GAME_AREA_CLIP;
     use openjill_core::layout::{GAME_AREA_X, GAME_AREA_Y};
     use openjill_core::{FontSize, RenderCommand};
     use openjill_data::jn::JnFile;
@@ -293,7 +335,7 @@ mod tests {
             y_speed: 0,
             payload_text: None,
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert_eq!(commands.len(), 1, "exactly one Blit expected");
         match &commands[0] {
             RenderCommand::Blit {
@@ -335,7 +377,7 @@ mod tests {
             y_speed: -1,
             payload_text: Some("SHAREWARE"),
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert_eq!(commands.len(), 1);
         match &commands[0] {
             RenderCommand::DrawText {
@@ -344,6 +386,7 @@ mod tests {
                 y,
                 color_index,
                 font,
+                clip: Some(GAME_AREA_CLIP),
             } => {
                 assert_eq!(text, "SHAREWARE");
                 assert_eq!(*color_index, 3);
@@ -375,7 +418,7 @@ mod tests {
             y_speed: -1,
             payload_text: Some("TITLE"),
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert_eq!(commands.len(), 1);
         match &commands[0] {
             RenderCommand::DrawText { font, .. } => assert_eq!(*font, FontSize::Big),
@@ -401,7 +444,7 @@ mod tests {
             y_speed: 0,
             payload_text: None,
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert!(commands.is_empty());
     }
 
@@ -424,7 +467,7 @@ mod tests {
             y_speed: 0,
             payload_text: None,
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert!(commands.is_empty());
     }
 
@@ -448,7 +491,7 @@ mod tests {
             y_speed: -1,
             payload_text: None,
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         assert!(commands.is_empty());
     }
 
@@ -472,7 +515,7 @@ mod tests {
             y_speed: -1,
             payload_text: Some("HELLO"),
         });
-        let commands = render_jn_object_layer(&jn, -1808, -864);
+        let commands = render_jn_object_layer(&jn, -1808, -864, GAME_AREA_CLIP);
         match &commands[0] {
             RenderCommand::DrawText { color_index, .. } => {
                 assert_eq!(*color_index, MAX_TEXT_COLOR as u8);

@@ -10,7 +10,7 @@
 
 use crate::screens::intro_background::render_intro_background;
 use crate::screens::jn_object_layer::render_jn_object_layer;
-use crate::status_bar::message_bar_commands;
+use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
 use openjill_core::layout::BLOCK_SIZE_I;
 use openjill_core::layout::{CONTROL_AREA_X, CONTROL_AREA_Y, INVENTORY_AREA_X, INVENTORY_AREA_Y};
 use openjill_core::runtime::RuntimeState;
@@ -384,6 +384,7 @@ impl StartMenuScreen {
             &self.intro,
             START_MENU_OFFSET_X,
             START_MENU_OFFSET_Y,
+            GAME_AREA_CLIP,
         ));
         commands.extend(self.render_menu_box());
         commands.extend(self.render_menu_text());
@@ -482,6 +483,7 @@ impl StartMenuScreen {
             y: base_y,
             color_index: layout.title_color,
             font: FontSize::Small,
+            clip: None,
         }];
 
         let spaces = " ".repeat(layout.nb_space_before);
@@ -495,6 +497,7 @@ impl StartMenuScreen {
                 y,
                 color_index: item.color,
                 font: FontSize::Small,
+                clip: None,
             });
             if index == self.selected {
                 // Leading space pushes the cursor glyph one column past
@@ -507,6 +510,7 @@ impl StartMenuScreen {
                     y,
                     color_index: MENU_CURSOR_COLOR,
                     font: FontSize::Small,
+                    clip: None,
                 });
             }
         }
@@ -529,6 +533,7 @@ impl StartMenuScreen {
             y: CONTROL_AREA_Y + 2,
             color_index: 4,
             font: FontSize::Small,
+            clip: None,
         });
         // Thin separator line under the HI SCORES header, mirroring the
         // dark red rule in the reference screenshot.
@@ -554,6 +559,7 @@ impl StartMenuScreen {
                 y,
                 color_index: 2,
                 font: FontSize::Small,
+                clip: None,
             });
             commands.push(RenderCommand::DrawText {
                 text: format!("{}", entry.score()),
@@ -561,6 +567,7 @@ impl StartMenuScreen {
                 y,
                 color_index: 6,
                 font: FontSize::Small,
+                clip: None,
             });
         }
 
@@ -598,6 +605,7 @@ impl StartMenuScreen {
                 y: INFO_BOX_TEXT_Y + (line_index as i32) * INFO_BOX_LINE_HEIGHT,
                 color_index: INFO_BOX_TEXT_COLOR,
                 font: FontSize::Small,
+                clip: None,
             });
         }
         commands
@@ -621,6 +629,7 @@ impl StartMenuScreen {
             y: 40,
             color_index: 2,
             font: FontSize::Big,
+            clip: None,
         });
         for (index, slot) in self.cfg.save_slots().iter().enumerate() {
             let marker = if index == self.load_cursor { ">" } else { " " };
@@ -636,6 +645,7 @@ impl StartMenuScreen {
                 // Highlight the selected slot (brighter) vs the rest.
                 color_index: if index == self.load_cursor { 6 } else { 3 },
                 font: FontSize::Small,
+                clip: None,
             });
         }
         commands

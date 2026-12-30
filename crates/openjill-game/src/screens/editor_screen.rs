@@ -625,6 +625,7 @@ impl EditorScreen {
                 y: GAME_AREA_Y + 4,
                 color_index: PROMPT_COLOR,
                 font: FontSize::Small,
+                clip: None,
             });
         }
         commands

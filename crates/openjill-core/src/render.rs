@@ -114,6 +114,9 @@ pub enum RenderCommand {
         /// preference should pass [`FontSize::Small`], which matches the
         /// default body-text font the original DOS game renders with.
         font: FontSize,
+        /// Optional clip rectangle in framebuffer pixel coordinates, for text
+        /// that scrolls with the level.
+        clip: Option<ClipRect>,
     },
     /// Fill a rectangle with palette index `color`.
     FillRect {
@@ -185,6 +188,7 @@ mod tests {
             y: 20,
             color_index: 15,
             font: FontSize::Small,
+            clip: None,
         };
         assert_eq!(draw_text.clone(), draw_text);
 

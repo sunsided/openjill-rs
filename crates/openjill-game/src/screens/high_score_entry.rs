@@ -75,6 +75,7 @@ impl HighScoreEntryScreen {
                 y: BOX_Y + 6 + index as i32 * 12,
                 color_index: TEXT_COLOR,
                 font,
+                clip: None,
             });
         }
         commands

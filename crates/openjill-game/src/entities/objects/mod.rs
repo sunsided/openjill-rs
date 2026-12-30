@@ -29,7 +29,6 @@ pub mod ghost;
 pub mod giant_ant;
 pub mod hit_fire;
 pub mod hive;
-pub mod huge_letter_tile;
 pub mod knife;
 pub mod lift;
 pub mod lock_door;
@@ -44,7 +43,6 @@ pub mod snake;
 pub mod spark;
 pub mod stub;
 pub mod switch;
-pub mod text_tile;
 pub mod toggle_wall;
 pub mod touch_trigger;
 
@@ -74,7 +72,6 @@ pub use ghost::GhostEntity;
 pub use giant_ant::GiantAntEntity;
 pub use hit_fire::HitFireEntity;
 pub use hive::HiveEntity;
-pub use huge_letter_tile::HugeLetterTileEntity;
 pub use knife::KnifeEntity;
 pub use lift::LiftEntity;
 pub use lock_door::LockedDoorEntity;
@@ -89,7 +86,6 @@ pub use snake::SnakeEntity;
 pub use spark::SparkEntity;
 pub use stub::StubObjectEntity;
 pub use switch::SwitchEntity;
-pub use text_tile::TextTileEntity;
 pub use toggle_wall::ToggleWallEntity;
 pub use touch_trigger::TouchTriggerEntity;
 
@@ -119,7 +115,8 @@ pub fn make_object_entity(
         12 => Box::new(CheckPointEntity::new(item, string_entry, cache)),
         14 => Box::new(RedKeyEntity::new(item, cache)),
         15 => Box::new(TouchTriggerEntity::new(item, cache)),
-        20 | 21 => Box::new(TextTileEntity::new(item, cache)),
+        // Texts and huge letters: drawn by `render_jn_text_layer`.
+        20 | 21 => Box::new(StubObjectEntity::silent(type_id, item)),
         22 => Box::new(FrogEntity::new(item, cache)),
         24 => Box::new(LockedDoorEntity::new(item, cache)),
         25 => Box::new(CollapsingCeilingEntity::new(item, cache)),
@@ -137,7 +134,7 @@ pub fn make_object_entity(
         38 => Box::new(FallingSpikeEntity::new(item, cache)),
         39 => Box::new(SnakeEntity::new(item, cache)),
         40 => Box::new(StubObjectEntity::silent(type_id, item)),
-        42 => Box::new(HugeLetterTileEntity::new(item, cache)),
+        42 => Box::new(StubObjectEntity::silent(type_id, item)),
         45 => Box::new(HiveEntity::new(item, cache)),
         46 => Box::new(BeesEntity::new(item, cache)),
         47 => Box::new(CrabEntity::new(item, cache)),
