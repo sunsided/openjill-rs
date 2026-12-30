@@ -336,32 +336,9 @@ fn parse_text_entry(entry: &serde_json::Value, font: FontSize) -> Option<RenderC
     })
 }
 
-/// Returns a [`RenderCommand::Blit`] with coordinates offset into the game area.
-///
-/// `game_x` and `game_y` are in game-area space (origin at `(0, 0)` relative to the game area).
-/// The returned command adds [`GAME_AREA_X`] and [`GAME_AREA_Y`] so the caller does not need to
-/// know the absolute framebuffer layout.
-pub fn game_area_blit(
-    tileset: u8,
-    tile: u16,
-    game_x: i32,
-    game_y: i32,
-    opaque: bool,
-) -> RenderCommand {
-    RenderCommand::Blit {
-        tileset,
-        tile,
-        x: GAME_AREA_X + game_x,
-        y: GAME_AREA_Y + game_y,
-        opaque,
-        clip: Some(GAME_AREA_CLIP),
-    }
-}
-
 /// Framebuffer clip rectangle that confines blit pixels to the game area.
 ///
-/// Game-area background tiles emitted via [`game_area_blit`] carry this clip
-/// rect so partial-overlap edge tiles do not bleed past the game-area border
+/// Game-area tiles carry this clip rect so partial-overlap edge tiles do not bleed past the game-area border
 /// into the surrounding status-bar frame.  The values mirror `GAME_AREA_*`
 /// from `openjill_core::layout`.
 pub const GAME_AREA_CLIP: openjill_core::ClipRect = openjill_core::ClipRect {
@@ -421,9 +398,8 @@ pub(crate) fn message_bar_commands(text: &str) -> [RenderCommand; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{STATUS_BAR_JSON, game_area_blit, status_bar_commands};
+    use super::{STATUS_BAR_JSON, status_bar_commands};
     use openjill_core::RenderCommand;
-    use openjill_core::layout::{GAME_AREA_X, GAME_AREA_Y};
 
     /// Unit under test: `status_bar_commands` Blit count against the JSON `images` array.
     ///
@@ -573,32 +549,6 @@ mod tests {
             &actual[..expected.len()],
             expected.as_slice(),
             "first DrawText commands must be JSON `text` followed by `bigtext`, in order"
-        );
-    }
-
-    /// Unit under test: `game_area_blit` coordinate offset.
-    ///
-    /// Preconditions: the game area origin is `(GAME_AREA_X, GAME_AREA_Y)`.
-    ///
-    /// Invariants asserted: the returned `Blit` has framebuffer coordinates equal to
-    /// `(GAME_AREA_X + game_x, GAME_AREA_Y + game_y)`, with tileset, tile, and opaque
-    /// values preserved verbatim.
-    #[test]
-    fn game_area_blit_offsets_by_game_area_origin() {
-        let cmd = game_area_blit(2, 5, 10, 20, true);
-        assert!(
-            matches!(
-                cmd,
-                RenderCommand::Blit {
-                    tileset: 2,
-                    tile: 5,
-                    x,
-                    y,
-                    opaque: true,
-                    clip: Some(_),
-                } if x == GAME_AREA_X + 10 && y == GAME_AREA_Y + 20
-            ),
-            "game_area_blit must offset x/y by game area origin"
         );
     }
 }

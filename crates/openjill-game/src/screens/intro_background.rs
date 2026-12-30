@@ -1,12 +1,12 @@
-//! Shared helper for rendering an INTRO.JN1 background viewport into the game area.
+//! Shared helper for rendering an INTRO.JN1 background viewport.
 
-use crate::status_bar::game_area_blit;
-use openjill_core::RenderCommand;
-use openjill_core::layout::{BLOCK_SIZE_I, GAME_AREA_H, GAME_AREA_W};
+use openjill_core::layout::BLOCK_SIZE_I;
+use openjill_core::{ClipRect, RenderCommand};
 use openjill_data::dma::DmaFile;
 use openjill_data::jn::JnFile;
 
-/// Renders an INTRO.JN1 background viewport into the game area.
+/// Renders the part of an INTRO.JN1 background that fits into `area` of the
+/// framebuffer.
 ///
 /// `offset_x` and `offset_y` follow OpenJill sign convention: a **negative**
 /// value shifts the source image left/up by `|offset|` pixels, revealing
@@ -21,6 +21,7 @@ pub fn render_intro_background(
     dma: &DmaFile,
     offset_x: i32,
     offset_y: i32,
+    area: ClipRect,
 ) -> Vec<RenderCommand> {
     // World coordinate of the top-left corner of the viewport.
     let world_x = -offset_x;
@@ -34,10 +35,10 @@ pub fn render_intro_background(
     let sub_x = world_x.rem_euclid(BLOCK_SIZE_I);
     let sub_y = world_y.rem_euclid(BLOCK_SIZE_I);
 
-    // Number of tile columns/rows needed to fill the game area plus one extra
+    // Number of tile columns/rows needed to fill `area` plus one extra
     // for the partially clipped edge tiles.
-    let tiles_x = (GAME_AREA_W as i32) / BLOCK_SIZE_I + 2;
-    let tiles_y = (GAME_AREA_H as i32) / BLOCK_SIZE_I + 2;
+    let tiles_x = (area.width as i32) / BLOCK_SIZE_I + 2;
+    let tiles_y = (area.height as i32) / BLOCK_SIZE_I + 2;
 
     let mut commands = Vec::new();
     for row in 0..tiles_y {
@@ -59,15 +60,14 @@ pub fn render_intro_background(
                 continue;
             };
 
-            let game_x = col * BLOCK_SIZE_I - sub_x;
-            let game_y = row * BLOCK_SIZE_I - sub_y;
-            commands.push(game_area_blit(
-                entry.tileset(),
-                u16::from(entry.tile()),
-                game_x,
-                game_y,
-                false,
-            ));
+            commands.push(RenderCommand::Blit {
+                tileset: entry.tileset(),
+                tile: u16::from(entry.tile()),
+                x: area.x + col * BLOCK_SIZE_I - sub_x,
+                y: area.y + row * BLOCK_SIZE_I - sub_y,
+                opaque: false,
+                clip: Some(area),
+            });
         }
     }
     commands

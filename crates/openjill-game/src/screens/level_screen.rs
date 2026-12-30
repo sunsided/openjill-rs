@@ -130,6 +130,9 @@ static MESSAGE_BOX: LazyLock<MessageBoxLayout> = LazyLock::new(parse_message_box
 /// Matches the SHA font row height used elsewhere by the renderer.
 const MESSAGE_LINE_HEIGHT: i32 = 8;
 
+/// Width of a small letter in pixels, to center the lines.
+const MESSAGE_LETTER_WIDTH: i32 = 6;
+
 /// Maximum number of text lines drawn before clipping the message text.
 ///
 /// Derived from the message-box `textarea.height` of 64 px divided by the
@@ -546,7 +549,11 @@ pub struct LevelScreen {
     pending: Option<PendingRequest>,
     /// Remaining ticks before applying the pending transition.
     message_ticks: u32,
-    /// Cached message-box text lines for the pending transition.
+    /// Whether all keys were released since the message box opened; the next
+    /// press then closes it early.
+    message_key_released: bool,
+    /// Cached message-box text lines for the pending transition; empty for a
+    /// transition without a box.
     message_text: Vec<String>,
     /// Shared inbox holding new transition requests delivered by subscribed
     /// dispatcher handlers.
@@ -781,6 +788,7 @@ impl LevelScreen {
             viewport_y,
             pending: None,
             message_ticks: 0,
+            message_key_released: false,
             message_text: Vec::new(),
             inbox,
             objects,
@@ -881,8 +889,15 @@ impl LevelScreen {
             PendingRequest::PreviousMap => openjill_core::MAP_LEVEL,
             PendingRequest::RestartLevel => self.level_number,
         };
-        self.message_text = lookup_message_text(target_level);
-        self.message_ticks = LEVEL_MESSAGE_TICKS;
+        // A restart happens at once, without a message (Java `changeLevel`).
+        if matches!(next, PendingRequest::RestartLevel) {
+            self.message_text.clear();
+            self.message_ticks = 1;
+        } else {
+            self.message_text = lookup_message_text(target_level);
+            self.message_ticks = LEVEL_MESSAGE_TICKS;
+        }
+        self.message_key_released = false;
         self.pending = Some(next);
     }
 
@@ -2051,7 +2066,7 @@ impl ScreenHandler for LevelScreen {
         // over the static status-bar mosaic prepended by the orchestrator.
         commands.extend(self.render_dynamic_status(state));
 
-        if self.pending.is_some() {
+        if self.pending.is_some() && !self.message_text.is_empty() {
             commands.extend(render_message_box(&self.message_text));
         }
         if let Some(menu) = &self.control_menu {
@@ -2078,6 +2093,11 @@ impl ScreenHandler for LevelScreen {
 
         let mut transition: Option<ScreenTransition> = None;
         if self.pending.is_some() {
+            if input.is_empty() {
+                self.message_key_released = true;
+            } else if self.message_key_released {
+                self.message_ticks = 1;
+            }
             if self.message_ticks > 0 {
                 self.message_ticks -= 1;
                 if self.message_ticks == 0 {
@@ -2551,11 +2571,15 @@ fn render_message_box(text: &[String]) -> Vec<RenderCommand> {
     }));
 
     let text_origin_x = layout.x + layout.textarea_x;
-    let text_origin_y = layout.y + layout.textarea_y;
+    let line_count = text.len().min(MESSAGE_MAX_LINES) as i32;
+    let text_origin_y = layout.y
+        + layout.textarea_y
+        + (layout.textarea_h as i32 - line_count * MESSAGE_LINE_HEIGHT) / 2;
     for (line_index, line) in text.iter().take(MESSAGE_MAX_LINES).enumerate() {
+        let width = line.chars().count() as i32 * MESSAGE_LETTER_WIDTH;
         commands.push(RenderCommand::DrawText {
             text: line.clone(),
-            x: text_origin_x,
+            x: text_origin_x + (layout.textarea_w as i32 - width) / 2,
             y: text_origin_y + (line_index as i32) * MESSAGE_LINE_HEIGHT,
             color_index: layout.text_color,
             font: FontSize::Small,
@@ -3026,7 +3050,8 @@ mod tests {
     ///
     /// Preconditions: level 2 screen subscribed; `DieRestartLevel` is sent.
     ///
-    /// Invariants asserted: the 72nd tick returns `ScreenTransition::RestartLevel`.
+    /// Invariants asserted: the first tick returns `ScreenTransition::RestartLevel`
+    /// and shows no message box.
     #[test]
     fn die_restart_message_emits_restart_transition() {
         let bytes = jn_bytes_with_objects(&[]);
@@ -3035,13 +3060,31 @@ mod tests {
 
         let input = ActiveInput::new();
         let mut state = RuntimeState::new();
-        let mut transitions = Vec::new();
-        for _ in 0..LEVEL_MESSAGE_TICKS {
-            if let Some(t) = screen.tick(&input, &mut state).transition {
-                transitions.push(t);
-            }
+        let result = screen.tick(&input, &mut state);
+        assert_eq!(result.transition, Some(ScreenTransition::RestartLevel));
+        assert_eq!(count_message_box_commands(&result.commands), 0);
+    }
+
+    /// Unit under test: closing the level message early.
+    ///
+    /// Preconditions: a key is held when the message opens.
+    ///
+    /// Invariants asserted: the held key does nothing; the first press after a
+    /// release changes the level.
+    #[test]
+    fn a_new_key_press_closes_the_level_message() {
+        let (mut screen, mut dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 2);
+        dispatcher.send(
+            MessageType::CheckpointChangeLevelPrevious,
+            MessagePayload::None,
+        );
+        let mut state = RuntimeState::new();
+        let key = ActiveInput::from([InputCommand::MoveRight]);
+        for input in [&key, &key, &ActiveInput::new()] {
+            assert_eq!(screen.tick(input, &mut state).transition, None);
         }
-        assert_eq!(transitions.last(), Some(&ScreenTransition::RestartLevel));
+        let result = screen.tick(&key, &mut state);
+        assert_eq!(result.transition, Some(ScreenTransition::Map));
     }
 
     /// Unit under test: the message box renders for exactly

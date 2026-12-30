@@ -36,6 +36,7 @@ use crate::entities::objects::object_type_id;
 use crate::saves::RuntimeDir;
 use crate::screens::intro_background::render_intro_background;
 use crate::screens::push_typed;
+use crate::status_bar::GAME_AREA_CLIP;
 use openjill_core::layout::{BLOCK_SIZE_I, GAME_AREA_H, GAME_AREA_W, GAME_AREA_X, GAME_AREA_Y};
 use openjill_core::runtime::RuntimeState;
 use openjill_core::{
@@ -613,7 +614,8 @@ impl EditorScreen {
     fn render(&self) -> Vec<RenderCommand> {
         let offset_x = -(self.camera_x as i32 * BLOCK_SIZE_I);
         let offset_y = -(self.camera_y as i32 * BLOCK_SIZE_I);
-        let mut commands = render_intro_background(&self.board, &self.dma, offset_x, offset_y);
+        let mut commands =
+            render_intro_background(&self.board, &self.dma, offset_x, offset_y, GAME_AREA_CLIP);
         commands.extend(self.cursor_outline());
         if self.object_mode {
             commands.extend(self.object_markers());

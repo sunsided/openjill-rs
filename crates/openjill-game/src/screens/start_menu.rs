@@ -358,6 +358,7 @@ impl StartMenuScreen {
             &self.dma,
             START_MENU_OFFSET_X,
             START_MENU_OFFSET_Y,
+            GAME_AREA_CLIP,
         );
         commands.extend(render_jn_object_layer(
             &self.intro,
