@@ -1933,7 +1933,7 @@ impl ScreenHandler for LevelScreen {
         if self.pending.is_none() && self.control_menu.is_none() && !menu_was_open && run_world {
             // The contact immunity after a hit runs in world time, so a pause
             // does not use it up.
-            state.invincibility_ticks = state.invincibility_ticks.saturating_sub(1);
+            state.invincibility_ticks = (state.invincibility_ticks - 1).max(0);
             if world_input.contains(&InputCommand::ThrowItem) {
                 state.blades_in_flight = self
                     .objects
@@ -4539,5 +4539,32 @@ mod tests {
         screen.revert_dying_firebird();
         assert!(!screen.objects[0].is_firebird());
         assert!(screen.player_is_dying());
+    }
+
+    /// Unit under test: contact damage and immunity in `LevelScreen::tick`.
+    ///
+    /// Preconditions: the world ran for a while before a rolling rock (type 35)
+    /// is on top of the player.
+    ///
+    /// Invariants asserted: the rock costs one health point, and nothing more
+    /// while the immunity lasts.  An immunity counter that ran below zero once
+    /// made the player invulnerable.
+    #[test]
+    fn enemies_hurt_after_the_first_tick() {
+        let bytes = jn_bytes_with_typed_objects(&[(0, 0, 100, 100), (35, 0, 400, 100)]);
+        let (mut screen, _) = screen_with_dispatcher(bytes, 1);
+        let mut state = RuntimeState::new();
+        for _ in 0..5 {
+            screen.tick(&ActiveInput::new(), &mut state);
+        }
+        assert_eq!((state.health, state.invincibility_ticks), (6, 0));
+        for _ in 0..3 {
+            let at = screen.objects[0].bounding_box();
+            let rock = super::JnObject::spawned(35, at.x as u16, at.y as u16, 16, 16);
+            screen.objects[1] =
+                crate::entities::objects::make_object_entity(35, &rock, None, &synthetic_cache());
+            screen.tick(&ActiveInput::new(), &mut state);
+            assert_eq!(state.health, 5);
+        }
     }
 }
