@@ -219,11 +219,25 @@ tasks:
         mkdir -p data
         tmp=$(mktemp -d data/fetch.XXXXXX)
         trap 'rm -rf "$tmp"' EXIT
-        curl -fL --retry 3 -o "$tmp/jill.zip" "$ZIP_LINK"
+        link=$ZIP_LINK
+        # pCloud share links open a web page; its API returns a temporary
+        # direct link (EU accounts use e.pcloud.link and eapi.pcloud.com).
+        case "$link" in
+          https://e.pcloud.link/*code=*) api=eapi.pcloud.com ;;
+          https://u.pcloud.link/*code=*) api=api.pcloud.com ;;
+          *) api= ;;
+        esac
+        if [ -n "$api" ]; then
+          curl -fsS --retry 3 -o "$tmp/link.json" "https://$api/getpublinkdownload?code=${link##*code=}"
+          link=$(jq -er 'select(.result == 0) | "https://" + .hosts[0] + .path' "$tmp/link.json")
+        fi
+        curl -fL --retry 3 -o "$tmp/jill.zip" "$link"
         7z x -y -p"$ZIP_PASS" -o"$tmp/out" "$tmp/jill.zip"
-        inner=$(find "$tmp/out" -mindepth 1 -maxdepth 1)
-        if [ "$(echo "$inner" | wc -l)" -ne 1 ] || [ ! -d "$inner" ]; then
-          inner="$tmp/out"
+        # The ZIP may wrap the JILL1 folder in another one.
+        dma=$(find "$tmp/out" -path '*/JILL1/JILL.DMA')
+        if [ ! -f "$dma" ]; then
+          echo "The ZIP has no JILL1/JILL.DMA; keeping {{.DEST_DIR}} as it is." >&2
+          exit 1
         fi
         rm -rf {{.DEST_DIR}}
-        mv "$inner" {{.DEST_DIR}}
+        mv "$(dirname "$(dirname "$dma")")" {{.DEST_DIR}}
