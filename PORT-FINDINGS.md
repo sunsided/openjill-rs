@@ -121,6 +121,80 @@ Findings are grouped by area, not chronology, and link back to the
 - **Reference**: bug found during episode-1 playthrough verification; fixed
   after PR #95.
 
+### Counters that gate damage must stop at zero
+
+- **Symptom**: no enemy could hurt Jill any more, while every unit test passed.
+- **Root cause**: `invincibility_ticks` was decremented without a lower limit,
+  and hits count only when it `== 0`. After the first tick it was -1 for good.
+- **Resolution**: the counter stops at zero.
+- **Applies to**: every countdown compared with `==`. Test it after some ticks,
+  not only on a fresh state (`enemies_hurt_after_the_first_tick`).
+
+### A tile that does not exist draws nothing and says nothing
+
+- **Symptom**: bees were invisible but still hurt; hives showed Jill's sprite.
+- **Root cause**: guessed tile numbers. The renderer skips missing tiles.
+- **Resolution**: tileset and tile come from `object_conf.json`, and
+  `every_object_sprite_exists_in_the_tileset` checks every authored object.
+- **Applies to**: every new sprite constant.
+
+### `CreateObject` needs a payload, and `spawn_objects` must know the type
+
+- **Symptom**: the coloured balls of Jill's death never appeared. Other unknown
+  types became knives.
+- **Root cause**: messages without a payload are dropped, and the spawn code
+  treated every unknown type as a knife.
+- **Resolution**: each spawnable type has its own arm; unknown ones are reported.
+
+### A thrown knife must survive walls, map edges and leaving the screen
+
+- **Symptom**: a knife thrown at a wall or near the map edge was lost for good.
+- **Root cause**: `BulletEntity` removed itself on the first wall contact, map
+  edge or landing, and it stood still off-screen because `always_active()` was
+  `false`.
+- **Resolution**: walls and edges only stop it; the tick count alone moves it
+  from launch to return to fall. On the floor it waits as a pickup. A throw takes
+  the knife out of the inventory, a catch puts it back.
+- **Applies to**: every projectile whose life depends on a tick counter.
+
+### Enemies that burst on contact must remove themselves
+
+- **Finding**: Java enemies based on `AbstractFireHitPlayerObject` call
+  `killMe()` after hurting the player. Without it, one contact hits again and
+  again. The 30 ticks of immunity cover the other enemies.
+
+### Draw order is the reverse of the object list
+
+- **Finding**: Java draws objects from last to first. Jill is first in the file,
+  so she ends up in front. Update order stays first to last.
+
+### Hint numbers count only the texts that are not empty
+
+- **Finding**: an apple with `state != 0` opens text `(state - 2) & 15`. The
+  number is the position among the non-empty VCL texts, not the table slot.
+
+### One Java class moves twice per tick
+
+- **Finding**: `PlayerManager` moves a player dying on spikes in `msgUpdate` and
+  again in `msgDraw`. The port does both steps in `tick_die`. Look for state
+  changes in `msgDraw` before porting an animation.
+
+### Deliberate differences from the Java reference
+
+- A blade pauses for one tick when it breaks a wall.
+- Each torch runs its own clock.
+- The text box scrolls to the very last line and also closes with jump or throw.
+- Any key leaves the noisemaker screen (Java: only Escape).
+- A death or explosion always throws eight balls on fixed paths (Java: a
+  configured number on random ones).
+- The panel names the weapon that a throw would use now (Java: the item picked
+  up last).
+- Message bar texts stay for 72 ticks in one color. Java uses 10 to 47 ticks and
+  a color per message; 10 ticks are half a second.
+- A locked door names its key on every try (Java: once per door type).
+- Each hit gives 30 ticks of immunity, and falling out of the map restarts the
+  level.
+
 ### Inventory and health must be restored from a level-entry snapshot on restart
 
 - **Symptom**: items picked up during a failed run persist across death and
@@ -134,8 +208,9 @@ Findings are grouped by area, not chronology, and link back to the
 - **Resolution**: the orchestrator now stores a `level_entry_state:
   Option<RuntimeState>` snapshot the moment a `Level` transition succeeds
   (i.e. when the player first enters the level). On `RestartLevel` it restores
-  `state.health`, `state.inventory`, and `state.score` to the snapshot values
-  and decrements `state.lives` by 1. The score is restored because the Java
+  `state.health`, `state.inventory`, and `state.score` to the snapshot values.
+  Restarts are unlimited, as in Java and the game's own help text; the port once
+  had a hidden limit of three. The score is restored because the Java
   reference does so (`loadRestartLevel`); earlier versions of the port kept it.
 - **Applies to**: any future state that should reset on death but not on level
   exit (e.g. a rage-meter, a per-level power-up). Anything that should be
@@ -162,7 +237,7 @@ Findings are grouped by area, not chronology, and link back to the
 - **Resolution**: `CheckPointEntity` reads the string, and
   `place_player_at_checkpoint` moves the player on level entry.
 - **Deviation**: the Java reference deletes a switch once it moved a wall. The
-  port keeps the switch, so walls can be moved back. In-level save-point
+  port keeps the switch, so walls can be moved back (see "Java reference bugs"). In-level save-point
   checkpoints (`state == 1`) only mark a start in the port.
 
 ---
@@ -257,7 +332,18 @@ Use this section for behaviours in the Java OpenJill reference that
 turn out to be bugs (flipped coordinates, off-by-one, accidental
 mutation, etc.) so the Rust port does not faithfully reproduce them.
 
-_No findings yet._
+### Spikes and ceilings delete whatever triggered anything
+
+- **Java**: `FallingSpikeManager` removes the sender of *every* trigger message,
+  even when the trigger number is not its own. In a level with a spike, any
+  switch disappears after its first use.
+- **Port**: `FallingSpikeEntity` and `CollapsingCeilingEntity` react only to
+  their own number, and never remove the sender.
+
+### Gems double on the way back to the map
+
+- **Java**: `loadMapFromLevel` adds the gems of the map file to the carried ones.
+- **Port**: `GameOrchestrator::begin_level` counts them once.
 
 ---
 
@@ -311,194 +397,5 @@ These are observed deviations from original game behaviour that have not
 yet been investigated or fixed. Move each entry to the appropriate
 resolved section once root cause and resolution are known.
 
-### Firebird: on-touch explosion with gem scatter not implemented
-
-- **Symptom**: touching a firebird deals damage but the firebird does not
-  explode and gems do not splatter around on contact.
-- **Expected**: firebird explodes on player contact; several gems scatter
-  from the explosion position; player loses health.
-- **Resolution**: introduced `ScatterParticleEntity` (object_type 49 in
-  the runtime spawn factory) — a lightweight ballistic projectile that
-  integrates `xd`/`yd` per tick with gravity, cycles through
-  tileset 46's 5 distinct frames over its 40-tick lifetime, and
-  self-removes on wall contact, map exit, or timeout. `FirebirdEnemy
-  Entity::on_touch` now dispatches an 8-direction
-  [`MessageType::CreateObject`] spread centred on the firebird's
-  bounding-box midpoint, mirroring Java
-  `FirebirdManager.touchPlayer`'s `killMe()` plus
-  `BulletObjectFactory.explode(this, nbColoredBullet, dispatcher)`.
-  Particle physics constants (`GRAVITY_PER_TICK`, `Y_SPEED_MAX`,
-  `COUNTER_DIE`) carry `REVERSE-ENGINEERED:` tags against the
-  `BulletManager` fields in `object_conf.json`.
-- **Applies to**: any enemy whose Java reference extends
-  `AbstractFireHitPlayerObject` and calls
-  `BulletObjectFactory.explode` on death (firebird directly; flame
-  inherits the explode path but currently relies on its frame-cycle
-  self-removal).
-- **Status**: resolved (scatter visible). Particle-to-gem conversion
-  (so the player can pick the burst up as inventory) remains a
-  follow-up.
-
-### Gator: repeated contact damage instead of single-hit invincibility window
-
-- **Symptom**: while Jill stands on or touches the gator, damage is applied
-  every tick. Touching the gator roughly five times kills Jill before the
-  gator is defeated.
-- **Expected**: the first contact deals one point of damage; subsequent
-  frames while still touching the same enemy must not re-trigger damage
-  (invincibility / grace period). The gator should be defeatable without
-  Jill dying from repeated contact.
-- **Likely applies to**: all enemies - the invincibility window after a
-  player hit is probably a global mechanic, not gator-specific.
-- **Status**: unresolved.
-
-### Input: SPACE and ALT both jump; SHIFT should jump, ALT should throw knife
-
-- **Symptom**: both SPACE and ALT trigger a jump. SHIFT has no binding.
-  Throwing the knife (ALT in original) is unbound or incorrectly mapped.
-- **Expected**: SHIFT = jump, ALT = throw knife (original DOS key layout).
-  SPACE may remain as an alias or be removed.
-- **Resolution**: `INPUT_COMMAND_KEY_MAP` in
-  `crates/openjill-game/src/lib.rs` now binds `ShiftLeft`/`ShiftRight` to
-  `Jump` and `AltLeft`/`AltRight` to `ThrowItem`. `Space` is retained as a
-  secondary jump key (matches the Java reference `SimpleGameKeyHandler`
-  `VK_SHIFT -> jump` mapping with `VK_SPACE` as an alternative). `Ctrl` is
-  retained as a secondary throw key for menu confirmation parity.
-- **Follow-up resolution**: `PlayerEntity::update` already routed
-  `InputCommand::ThrowItem` into a `CreateObject(object_type = 36)`
-  bullet spawn, but `BulletEntity::draw` returned `None` and no
-  bullet-vs-enemy collision pass existed, so pressing ALT looked like a
-  no-op even after the keybinding fix. `BulletEntity` now renders the
-  knife pickup sprite (tileset 14, tile 13) as a temporary stand-in for
-  the Java reference's tileset 46 `tileByState` rotating blade, and a
-  new `LevelScreen::dispatch_projectile_hits` pass calls `on_kill` on
-  every enemy whose bounding box overlaps a projectile (`is_projectile()
-  -> true` on the `ObjectEntity` trait), with the projectile itself
-  also reaped on the same tick.
-- **Status**: resolved (proper tileset 46 rotation deferred — see
-  follow-up below).
-
-### Bullet sprite uses knife icon as stand-in for tileset 46 rotation
-
-- **Symptom**: `BulletEntity::draw` renders tileset 14 tile 13 (the
-  knife pickup icon) regardless of the bullet's lifetime counter.
-- **Expected (Java reference)**: tileset 46 with 15 frames selected by
-  `tileByState = "8:12#16:9#24:6#32:3#40:0"` — a counter-driven rotating
-  blade.
-- **Status**: unresolved; cosmetic only. Gameplay works because
-  projectile-vs-enemy collision uses the bounding box, not the sprite.
-
-### Knife flies through walls and off-screen instead of returning
-
-- **Symptom**: a thrown knife either passed through walls or kept
-  flying until it left the screen and never returned, despite the
-  boomerang state machine being in place. A follow-up report observed
-  a landed knife disappearing on floor contact and a knife thrown
-  near the map edge vanishing for good.
-- **Root cause**: four bugs in `BulletEntity`. (1) `tick_launch`
-  self-removed on the first wall contact, so a knife that hit a wall
-  during its 14-tick launch phase died instead of staying alive long
-  enough for the follow phase to take over (Java
-  `KniveManager.moveLeftRight` stops at walls via
-  `UtilityObjectEntity.moveObject{Left,Right}` but does not kill the
-  entity). (2) `always_active()` defaulted to `false`, so a launched
-  knife that flew past the viewport update rectangle had its
-  `state_count` frozen and never transitioned into the follow phase
-  even when the launch path was clear. (3) `tick_launch` also
-  removed on map-edge exit, so a knife thrown near the right/left
-  map boundary was lost forever before the follow phase could pull
-  it back. (4) `tick_fall` removed on floor contact, which dropped
-  the recoverable pickup state Java models via
-  `KniveManager.moveDown` setting `stateCount = 0` (`NoMoveNoHit`).
-- **Resolution**:
-  - `tick_launch` clamps at both walls and map edges without
-    removing; only the natural `state_count` advance moves the knife
-    into the follow phase.
-  - `BulletEntity` overrides `always_active() -> true` so the
-    boomerang state machine keeps advancing off-screen.
-  - `tick_fall` snaps `state_count` back to `NO_MOVE_NO_HIT` on
-    floor contact, leaving the knife alive at rest as a pickup; only
-    map-bottom exit removes it permanently.
-  - `BulletEntity::update` short-circuits in the `NO_MOVE_NO_HIT`
-    pickup state: it sits still, awaiting a player overlap, and
-    dispatches `InventoryItem(add Knife)` plus `removed = true` when
-    the player walks over it.
-- **Applies to**: any always-active projectile whose lifetime depends
-  on a per-tick state counter. Reaping is left to the player-catch
-  path and the fall-phase map-bottom check.
-- **Status**: resolved.
-
-### Knife throw missing inventory gate and boomerang return
-
-- **Symptom**: pressing ALT/Ctrl spawned a projectile even when the
-  player carried no knife pickup, and the projectile flew straight
-  until it hit a wall — no boomerang return, no homing.
-- **Root cause**: `PlayerEntity::update` gated the throw on `can_fire`
-  and `fire_cooldown` only; `BulletEntity::update` integrated `xd`/`yd`
-  every tick and self-removed on the first wall contact, with no state
-  machine.
-- **Resolution**:
-  - `PlayerEntity::update` now also requires
-    `state.inventory.contains(&InventoryObject::Knife)` to spawn the
-    projectile, mirroring the Java reference's inventory-conditional
-    throw.
-  - `BulletEntity` implements the Java `KniveManager` boomerang state
-    machine: launch phase (`state_count` 1-14, linear flight,
-    self-removes on wall), follow phase (15-64, homes toward the
-    player position captured via `ObjectEntity::observe_player`, wall
-    contact stops motion but does not remove), fall phase (>64,
-    gravity at `moveDown = 1`). Hitting an enemy snaps the projectile
-    into the follow phase via `BulletEntity::on_kill` so the knife
-    returns to the player after the kill, matching Java's
-    `setStateCount(statecountLaunchEnd + 1)` on `msgTouch`. A
-    follow-phase overlap with the player is treated as a successful
-    catch (projectile removed) inside `observe_player`.
-- **Applies to**: any projectile spawned via the player-throw path
-  (object type 36 in the Rust port, `BulletObjectFactory` in Java).
-  Inventory subtraction on throw and re-addition on catch is not yet
-  implemented — the knife stays in the inventory regardless. The
-  cosmetic tileset 46 rotation remains an open item above.
-- **Status**: resolved for the inventory gate and boomerang motion;
-  inventory book-keeping and rotation sprite remain open.
-
-### Player <-> enemy contact damage regressed to one-sided lethal hit
-
-- **Symptom**: touching a firebird (and likely other enemies) used to
-  damage both Jill and the enemy on contact. After a recent change, the
-  mutual hit is gone: touching the firebird from behind has no effect,
-  touching it from the front kills Jill outright.
-- **Root cause (firebird)**: `FirebirdEnemyEntity::on_touch` only armed a
-  player kill (`pending_kill = Some(Enemy)`) and never set `self.dead =
-  true`. The Java reference's `FirebirdManager.touchPlayer` extends
-  `AbstractFireHitPlayerObject.msgTouch`, which calls `killMe()` on the
-  firebird after damaging the player; without that the firebird stays
-  alive and re-triggers `on_touch` on every subsequent overlap tick,
-  draining the player's full 6-point health bar in a few frames whenever
-  the bounding boxes happen to overlap.
-- **Resolution (firebird only)**: `on_touch` now sets `self.dead = true`
-  after arming the player kill so the firebird vanishes on contact,
-  matching the Java mutual outcome. The "behind = no hit" half of the
-  symptom is the absence of a player invincibility window combined with
-  bounding-box geometry: front-facing approaches overlap multiple ticks
-  before separation, back-facing approaches separate fast enough that
-  only one or zero ticks register.
-- **Expected (full fix, pending)**: a per-enemy player-invincibility
-  window so a single contact deals exactly one point of damage even when
-  the bounding boxes overlap for multiple ticks; this is the same
-  underlying gap as the gator finding above. The gem-scatter explosion
-  (`BulletObjectFactory.explode`) on firebird contact remains
-  unimplemented (`Firebird: on-touch explosion with gem scatter not
-  implemented` above).
-- **Applies to**: enemies whose Java reference extends
-  `AbstractFireHitPlayerObject` (firebird, flame). Flame already
-  self-removes via its frame-cycle counter so the player-touch
-  self-removal is less load-bearing there.
-- **Status**: partially resolved (firebird self-kill on touch); full
-  invincibility-window fix still open.
-
-### Frog: does not chase player
-
-- **Symptom**: the frog enemy patrols without reacting to player proximity.
-- **Expected**: frog detects the player and hops toward them (chasing
-  behaviour as in the original game).
-- **Status**: unresolved.
+_None at the moment._ What the port leaves out on purpose or for now is listed
+under "Known limitations" in `README.md`.

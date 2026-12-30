@@ -105,7 +105,7 @@ From `objects_manager_mapping.json`. Types without a manager receive a
 | 12 | `CheckPointEntity` | Level transition |
 | 14 | `RedKeyEntity` | Key pickup |
 | 15 | `TouchTriggerEntity` | Trigger |
-| 20-21 | `TextTileEntity` | Decoration |
+| 20-21 | `render_jn_text_layer` (no entity) | Decoration |
 | 22 | `FrogEntity` | Enemy |
 | 24 | `LockedDoorEntity` | Door |
 | 25 | `CollapsingCeilingEntity` | Moving hazard |
@@ -122,13 +122,13 @@ From `objects_manager_mapping.json`. Types without a manager receive a
 | 37 | `HitFireEntity` | Projectile effect |
 | 38 | `FallingSpikeEntity` | Moving hazard |
 | 39 | `SnakeEntity` | Enemy |
-| 40 | `UnderWaterRockEntity` | Underwater hazard |
-| 42 | `HugeLetterTileEntity` | Decoration |
+| 40 | `SceneryEntity` | Decoration |
+| 42 | `render_jn_text_layer` (no entity) | Decoration |
 | 45 | `HiveEntity` | Enemy spawner |
 | 46 | `BeesEntity` | Enemy swarm |
 | 47 | `CrabEntity` | Enemy |
 | 48 | `GatorEntity` | Enemy |
-| 49 | `EpicEntity` | Stub |
+| 49 | `SceneryEntity` | Stub |
 | 50 | `BladeEntity` | Weapon |
 | 51 | `SkullEntity` | Enemy |
 | 53 | `GhostEntity` | Enemy |
@@ -138,7 +138,7 @@ From `objects_manager_mapping.json`. Types without a manager receive a
 | 62 | `FirebirdWeaponEntity` | Projectile |
 | 64 | `EyesEntity` | Enemy |
 | 65 | `SparkEntity` | Effect |
-| 67 | `DemoMapEntity` | Stub |
+| 67 | `LevelScreen::draw_objects` (no entity) | Decoration |
 
 ## Background entity registry
 
@@ -570,9 +570,9 @@ Implement in order. Each issue must reference this subplan file.
    `BulletObjectFactory` (`PlayerEntity` fire logic);
    `SwitchEntity` (32), `ToggleWallEntity` (26), `LiftEntity` (61);
    `FirebirdPlayerEntity` (56), `BubblesEntity` (58), `SparkEntity` (65);
-   decoration stubs for `TextTileEntity` (20-21), `HugeLetterTileEntity` (42).
+   texts (20-21) and huge letters (42), drawn by `render_jn_text_layer`.
 8. **Integration: episode 1 playthrough verification** - Wire remaining stubs
-   (`EpicEntity` 49, `UnderWaterRockEntity` 40, `DemoMapEntity` 67); run
+   (`SceneryEntity` 40 and 49, map label 67); run
    full episode 1 manually with original data; document any parity gaps;
    confirm `cargo test --workspace` passes; update AGENTS.md if new invariants
    were established.

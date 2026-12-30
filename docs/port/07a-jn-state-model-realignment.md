@@ -90,7 +90,7 @@ gameplay tests green):
 1. Player (`player.rs`) — the richest state; establishes the enum-encoding
    pattern.
 2. Pickups / keys / collectibles (`apple`, `red_key`, `rock_key`, `point`,
-   `bonus`, `gem`-likes, `text_tile`, `huge_letter_tile`).
+   `bonus`, `gem`-likes, texts, huge letters).
 3. Enemies (`frog`, `bees`, `crab`, `snake`, `ghost`, `skull`, `gator`,
    `giant_ant`, `firebird_enemy`, `eyes`, `spark`, `hive`) — most share the
    `enemy_shared` movement helpers.

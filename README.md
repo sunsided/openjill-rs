@@ -93,10 +93,10 @@ Opens the game window. (With the project [Taskfile](https://taskfile.dev),
 |------------------------|-------------------------------------|
 | Left / Right arrows    | Move                                |
 | Up arrow               | Climb / look up; lift up, switch off |
-| Down arrow             | Duck; lift down, switch on          |
+| Down arrow             | Look down, squat; lift down, switch on |
 | Space / Shift          | Jump                                |
 | Enter                  | Confirm a menu choice or a typed name |
-| Ctrl / Alt             | Throw knife                         |
+| Ctrl / Alt             | Throw blade or knife; shoot as a firebird |
 | Tab / Backspace        | Next / previous inventory item      |
 | Escape                 | In a level: open the "really quit?" confirmation. In a menu: dismiss it, or quit from the title menu. |
 | `S` / `R`              | Save / restore game                 |
@@ -104,6 +104,8 @@ Opens the game window. (With the project [Taskfile](https://taskfile.dev),
 | `T`                    | Toggle turtle (slow-motion) mode    |
 | `G`                    | Toggle invincibility ("god mode", a playtest cheat) |
 | `Q`                    | Quit (asks first inside a level)    |
+| `P`                    | Pause and continue                  |
+| First letter / digit   | In a menu: select that entry / save slot |
 
 ## Title-screen cheats
 
@@ -179,6 +181,9 @@ game runs silently. Background music (`*.DDT`) is not played; see below.
 - The **sound-effect-to-event mapping** is only partial: the player cues
   (jump, fire, hurt, die) are mapped; the rest await reverse-engineering of the
   original executable (tracked in issue #209).
+- Small things the Java engine has and this port does not: the door-opening
+  animation, the "Press F1 for help" text (F1 does nothing there either), the
+  item, gem and high-jump cheat keys, and the look of the high-score table.
 - There is **no automated full playthrough**; level-completion correctness is
   validated by manual playtest plus an integration smoke test.
 - Parity with the Java OpenJill engine is argued **structurally** (round-trip
