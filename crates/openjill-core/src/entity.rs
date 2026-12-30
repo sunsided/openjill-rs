@@ -211,6 +211,10 @@ pub trait ObjectEntity: Send {
     /// the hook entirely.
     fn observe_player(&mut self, _player_bbox: Rect) {}
 
+    /// Called instead of [`Self::update`] while the object is too far outside
+    /// the view to be active.  Thrown weapons use it to disappear.
+    fn on_out_of_view(&mut self) {}
+
     /// Drains a pending player-kill classification armed during
     /// [`ObjectEntity::on_touch`].
     ///

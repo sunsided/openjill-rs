@@ -102,6 +102,10 @@ pub struct RuntimeState {
     /// damage and cannot die. Flipped by the god-mode key. Not part of the
     /// original game; a port-added playtest cheat carried across screens.
     pub invincible: bool,
+    /// Number of thrown blades currently in the level, refreshed by the level
+    /// screen every tick: the player can throw one per carried blade.  Not part
+    /// of saved game state.
+    pub blades_in_flight: usize,
     /// Printable characters typed this tick, for text entry (save / high-score
     /// names).
     ///
@@ -134,6 +138,7 @@ impl RuntimeState {
             noise_enabled: true,
             turtle_enabled: false,
             invincible: false,
+            blades_in_flight: 0,
             text_input: Vec::new(),
         }
     }

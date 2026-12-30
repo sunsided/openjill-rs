@@ -36,7 +36,7 @@ const BULLET_SPEED_PX: i32 = 8;
 const KNIFE_SPAWN_Y_OFFSET: i32 = 2;
 use openjill_data::jn::JnObject;
 
-use super::enemy_shared::stops_fall;
+use super::{blade, enemy_shared::stops_fall};
 use crate::asset_cache::AssetCache;
 
 // ---------------------------------------------------------------------------
@@ -59,6 +59,11 @@ const PLAYER_MOVE_SIZE: i32 = 8;
 /// Matches `PlayerJumpingConst.JUMP_INIT_SIZE = 16`; the player's `y_speed`
 /// becomes `-(JUMP_INIT_SIZE + high_jump_size)` on jump start.
 const JUMP_INIT_SIZE: i32 = 16;
+
+/// Extra initial jump speed per carried high-jump item.
+///
+/// REVERSE-ENGINEERED: `PlayerJumpingConst.HIGH_JUMP_STEP_SIZE = 4`.
+const HIGH_JUMP_STEP_SIZE: i32 = 4;
 
 /// Per-tick acceleration applied to `y_speed` during the fall portion of a
 /// jump (`PlayerJumpingConst.JUMP_INCREMENT_VALUE = 2`).
@@ -284,6 +289,8 @@ pub struct PlayerEntity {
     /// tick.  Prevents holding the fire key from creating a bullet every
     /// tick, matching the Java reference's rate-limiting behavior.
     fire_cooldown: i32,
+    /// Carried high-jump items, synced each tick from the inventory.
+    high_jumps: i32,
     /// The JN object record this entity was built from.
     ///
     /// Cloned at construction and re-emitted (with the live fields overwritten)
@@ -336,6 +343,7 @@ impl PlayerEntity {
             invincible: false,
             fell_out: false,
             fire_cooldown: 0,
+            high_jumps: 0,
             origin: item.clone(),
         }
     }
@@ -424,51 +432,29 @@ impl ObjectEntity for PlayerEntity {
             self.fire_cooldown -= 1;
         }
 
-        // Fire: dispatch a CreateObject request when the throw/fire key is
-        // pressed, the player state allows it, the cooldown is clear, and
-        // the player actually carries a knife inventory item. The
-        // inventory gate mirrors the Java reference: pressing the action
-        // key with no thrown weapon in inventory is a no-op.
+        // Fire: throw a carried weapon when the player state allows it and the
+        // cooldown is clear.
         // `info1` holds the last facing direction (-1 left, 0/+1 right); a
         // zero value is treated as right-facing for the projectile origin.
-        let has_knife = state.inventory.contains(&InventoryObject::Knife);
+        let carried = |item| state.inventory.iter().filter(|i| **i == item).count();
+        self.high_jumps = carried(InventoryObject::HighJump) as i32;
+        // Java tries the blade first and falls back to the knife while every
+        // carried blade is in the air.
+        let throw_blade = carried(InventoryObject::Blade) > state.blades_in_flight;
         if input.contains(&InputCommand::ThrowItem)
             && self.can_fire()
             && self.fire_cooldown == 0
-            && has_knife
+            && (throw_blade || carried(InventoryObject::Knife) > 0)
         {
             let dir = if self.info1 < 0 { -1 } else { 1 };
-            dispatcher.send(
-                MessageType::CreateObject,
-                MessagePayload::SpawnAt {
-                    object_type: 36,
-                    // Spawn at the player's own position, exactly like the Java
-                    // reference (`createWeapon` does `weapon.setX(player.getX())`).
-                    // The launch phase then slides the knife flush against any
-                    // wall via `moveObjectLeft/Right`.  Offsetting the spawn into
-                    // the *adjacent* cell (`self.x + self.w` / `self.x - KNIFE_W`)
-                    // placed the knife inside a solid block when thrown
-                    // point-blank at a wall, where it wedged and - once the
-                    // follow phase ended - was snapped to rest inside the wall,
-                    // unreachable and permanently lost.
-                    x: self.x,
-                    // Java `KniveManager` applies `this.y += initY` (initY = 2)
-                    // on launch so the knife leaves the hand slightly lowered.
-                    y: self.y + KNIFE_SPAWN_Y_OFFSET,
-                    xd: dir * BULLET_SPEED_PX,
-                    yd: 0,
-                },
-            );
-            // Knife temporarily leaves the inventory on throw so the player
-            // cannot spam the attack. The `BulletEntity` re-dispatches an
-            // `InventoryItem(add Knife)` if its follow phase brings the
-            // projectile back into contact with the player.
-            dispatcher.send(
-                MessageType::InventoryItem,
-                MessagePayload::InventoryItem(openjill_core::InventoryItemPayload::remove(
-                    InventoryObject::Knife,
-                )),
-            );
+            if throw_blade {
+                dispatcher.send(
+                    MessageType::CreateObject,
+                    blade::throw_from(self.x, self.y, dir),
+                );
+            } else {
+                self.throw_knife(dir, dispatcher);
+            }
             self.fire_cooldown = FIRE_COOLDOWN_TICKS;
             dispatcher.send(
                 MessageType::PlaySound,
@@ -897,17 +883,41 @@ impl PlayerEntity {
         self.state_count = self.state_count.saturating_add(1);
     }
 
-    /// Enters the `Jumping` state from `Stand`, applying the standard initial
-    /// y-speed.
-    ///
-    /// High-jump pickup support (the `HIGH_JUMP` inventory item that adds
-    /// `HIGH_JUMP_STEP_SIZE = 4` to the magnitude) lands with the inventory
-    /// hookup in child issue 4 of epic 6.
+    /// Throws the knife in direction `dir`; it leaves the inventory until the
+    /// player catches or picks it up again.
+    fn throw_knife(&self, dir: i32, dispatcher: &mut MessageDispatcher) {
+        dispatcher.send(
+            MessageType::CreateObject,
+            MessagePayload::SpawnAt {
+                object_type: 36,
+                // Spawn at the player's own position, exactly like the Java
+                // reference (`createWeapon` does `weapon.setX(player.getX())`).
+                // The launch phase then slides the knife flush against any
+                // wall.  A spawn in the adjacent cell put the knife inside a
+                // wall when thrown point-blank, where it was lost for good.
+                x: self.x,
+                // Java `KniveManager` applies `this.y += initY` (initY = 2)
+                // on launch so the knife leaves the hand slightly lowered.
+                y: self.y + KNIFE_SPAWN_Y_OFFSET,
+                xd: dir * BULLET_SPEED_PX,
+                yd: 0,
+            },
+        );
+        dispatcher.send(
+            MessageType::InventoryItem,
+            MessagePayload::InventoryItem(openjill_core::InventoryItemPayload::remove(
+                InventoryObject::Knife,
+            )),
+        );
+    }
+
+    /// Enters the `Jumping` state from `Stand`, applying the initial y-speed;
+    /// every high-jump item makes it faster.
     fn enter_jump_from_ground(&mut self) {
         self.state = PlayerStateKind::Jumping;
         self.sub_state = 0;
         self.state_count = 0;
-        self.y_speed = -JUMP_INIT_SIZE;
+        self.y_speed = -(JUMP_INIT_SIZE + HIGH_JUMP_STEP_SIZE * self.high_jumps);
     }
 
     /// Enters the `Jumping` state from `Climbing`, applying the climb-jump
@@ -1876,6 +1886,51 @@ mod tests {
             spawn_xd > 0,
             "a right-facing throw launches the knife rightward"
         );
+    }
+
+    /// Unit under test: weapon choice in [`PlayerEntity::update`].
+    ///
+    /// Preconditions: the player carries a knife and a blade.
+    ///
+    /// Invariants asserted: the blade (type 50) goes first and stays in the
+    /// inventory; while it flies, the knife (type 36) is thrown.
+    #[test]
+    fn blade_is_thrown_before_the_knife() {
+        let mut runtime = RuntimeState::new();
+        runtime.inventory = vec![InventoryObject::Knife, InventoryObject::Blade];
+        let mut input = ActiveInput::new();
+        input.insert(InputCommand::ThrowItem);
+        for (in_flight, expected, removals) in [(0, 50, 0), (1, 36, 1)] {
+            runtime.blades_in_flight = in_flight;
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut dispatcher = MessageDispatcher::new();
+            dispatcher.subscribe(MessageType::CreateObject, Box::new(Recorder(log.clone())));
+            dispatcher.subscribe(MessageType::InventoryItem, Box::new(Recorder(log.clone())));
+            let grid = synthetic_grid(8, 4, CellKind::Air);
+            make_player(64, 32).update(&input, &runtime, &grid, &mut dispatcher);
+            let log = log.lock().unwrap();
+            assert!(matches!(
+                log[0].1,
+                MessagePayload::SpawnAt { object_type, .. } if object_type == expected
+            ));
+            assert_eq!(log.len() - 1, removals);
+        }
+    }
+
+    /// Every carried high-jump item adds four to the initial jump speed.
+    #[test]
+    fn high_jump_items_raise_the_jump_speed() {
+        let mut grid = synthetic_grid(8, 6, CellKind::Air);
+        for x in 0..8 {
+            set_cell(&mut grid, x, 3, CellKind::Solid);
+        }
+        let mut player = make_player(32, 32);
+        let mut runtime = RuntimeState::new();
+        runtime.inventory = vec![InventoryObject::HighJump; 2];
+        let mut input = ActiveInput::new();
+        input.insert(InputCommand::Jump);
+        player.update(&input, &runtime, &grid, &mut MessageDispatcher::new());
+        assert_eq!(player.y_speed(), -24);
     }
 
     /// Collects the `SoundEvent`s dispatched via `PlaySound` into a log.

@@ -640,3 +640,48 @@ fn every_spike_and_ceiling_answers_its_trigger() {
     }
     assert!(tested.iter().all(|&count| count > 0), "tested {tested:?}");
 }
+
+/// Unit under test: thrown blades inside `LevelScreen::tick`.
+///
+/// Preconditions: the player carries a blade and stands two cells left of a
+/// `BREAKWALL` cell of level 6 with open cells in between.
+///
+/// Invariants asserted: the blade opens the wall and stays in the inventory.
+#[test]
+fn blade_breaks_a_wall() {
+    let Some((cache, levels)) = load_mechanism_levels() else {
+        return;
+    };
+    let (_, jn) = levels
+        .iter()
+        .find(|(file, _)| *file == "6.JN1")
+        .expect("level 6 exists");
+    let dma = |x, y| {
+        let code = jn.background().map_code(x, y).expect("cell on the map");
+        cache.dma.get_by_map_code(code)
+    };
+    let walls = || jn.background().map_codes().iter();
+    let wall_code = cache.dma.get_by_name("BREAKWALL").expect("wall").map_code();
+    let (x, y) = (2..128)
+        .flat_map(|x| (1..62).map(move |y| (x, y)))
+        .find(|&(x, y)| {
+            dma(x, y).is_some_and(|e| e.map_code() == wall_code)
+                && (x - 2..x).all(|x| {
+                    (y - 1..=y).all(|y| dma(x, y).is_none_or(|e| e.is_player_thru()))
+                        && dma(x, y + 1).is_some_and(|e| !e.is_player_thru())
+                })
+        })
+        .expect("level 6 has a wall to break from the left");
+    let mut target = JnObject::spawned(0, (x * 16 - 32) as u16, (y * 16) as u16, 16, 16);
+    target.set_state(0);
+    let mut play = Playtest::at(jn, &cache, &target);
+    play.state.inventory = vec![InventoryObject::Jill, InventoryObject::Blade];
+    let end = play.tick(&[InputCommand::ThrowItem], 30);
+    let left = end.background().map_codes().iter();
+    assert!(
+        left.filter(|&&code| code == wall_code).count()
+            < walls().filter(|&&code| code == wall_code).count(),
+        "no wall broke next to {x},{y}"
+    );
+    assert!(play.state.inventory.contains(&InventoryObject::Blade));
+}

@@ -616,9 +616,8 @@ mod tests {
     fn projectile_and_stub_snapshot_round_trips() {
         let cache = AssetCache::synthetic();
 
-        // Pickups (knife 2, blade 50) and the firebird player form (56):
-        // position-only.
-        for type_id in [2u8, 50, 56] {
+        // Knife pickup (2) and the firebird player form (56): position-only.
+        for type_id in [2u8, 56] {
             let mut item = synthetic_object_of_type(type_id);
             item.set_position(40, 56);
             assert_eq!(
@@ -639,6 +638,23 @@ mod tests {
                 "type {type_id} snapshot must round-trip"
             );
         }
+
+        // The blade writes a fresh record, so compare the first snapshot with
+        // the snapshot of an entity restored from it.
+        let mut blade = synthetic_object_of_type(50);
+        blade.set_position(72, 24);
+        blade.set_speed(-6, 3);
+        blade.set_counter(2);
+        blade.set_sub_state(20);
+        let saved = make_object_entity(50, &blade, None, &cache)
+            .snapshot()
+            .expect("a flying blade is saved");
+        assert_eq!((saved.x_speed(), saved.y_speed()), (-6, 3));
+        assert_eq!((saved.counter(), saved.sub_state()), (2, 20));
+        assert_eq!(
+            make_object_entity(50, &saved, None, &cache).snapshot(),
+            Some(saved)
+        );
 
         // Unrecognized type: the stub persists its record verbatim.
         let mut unknown = synthetic_object_of_type(99);

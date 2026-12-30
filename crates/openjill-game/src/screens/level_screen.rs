@@ -31,7 +31,8 @@ use openjill_data::dma::DmaFile;
 use openjill_data::jn::{JnFile, JnObject, JnReadError};
 
 use crate::asset_cache::AssetCache;
-use crate::entities::objects::{BeesEntity, BulletEntity, ScatterParticleEntity};
+use crate::entities::objects::blade::BLADE_TYPE;
+use crate::entities::objects::{BeesEntity, BladeEntity, BulletEntity, ScatterParticleEntity};
 use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::push_typed;
 use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
@@ -922,6 +923,8 @@ impl LevelScreen {
             let bbox = obj.bounding_box();
             if obj.always_active() || update_rect.intersects(&bbox) {
                 obj.update(input, state, &self.backgrounds, &mut self.entity_dispatcher);
+            } else {
+                obj.on_out_of_view();
             }
         }
     }
@@ -1113,6 +1116,7 @@ impl LevelScreen {
     /// Supported `object_type` values:
     /// - `36` ([`BulletEntity`]): player-fired projectile.
     /// - `46` ([`BeesEntity`]): bee swarm spawned by a hive.
+    /// - `50` ([`BladeEntity`]): blade thrown by the player.
     fn spawn_objects(&mut self) {
         let spawns: Vec<(u8, i32, i32, i32, i32)> = {
             let mut queue = self
@@ -1124,6 +1128,7 @@ impl LevelScreen {
         for (object_type, x, y, xd, yd) in spawns {
             let entity: Box<dyn ObjectEntity> = match object_type {
                 46 => Box::new(BeesEntity::spawn_at(x, y)),
+                BLADE_TYPE => Box::new(BladeEntity::thrown(x, y, xd, &self.dma)),
                 t if t == crate::entities::objects::scatter_particle::SCATTER_PARTICLE_TYPE => {
                     Box::new(ScatterParticleEntity::with_velocity(x, y, xd, yd))
                 }
@@ -1862,6 +1867,14 @@ impl ScreenHandler for LevelScreen {
             // The contact immunity after a hit runs in world time, so a pause
             // does not use it up.
             state.invincibility_ticks = state.invincibility_ticks.saturating_sub(1);
+            if world_input.contains(&InputCommand::ThrowItem) {
+                state.blades_in_flight = self
+                    .objects
+                    .iter()
+                    .filter_map(|obj| obj.snapshot())
+                    .filter(|obj| obj.object_type() == BLADE_TYPE)
+                    .count();
+            }
             self.update_objects(world_input, state);
             self.apply_platform_moves();
             self.dispatch_player_touches(state);
