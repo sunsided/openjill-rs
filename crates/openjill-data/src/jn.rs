@@ -16,10 +16,8 @@ pub const BACKGROUND_MAP_CODE_MASK: u16 = 0x0fff;
 pub const SAVE_INVENTORY_CAPACITY: usize = 16;
 /// Number of unused bytes at the end of the save-data block.
 pub const SAVE_HOLE_LEN: usize = 28;
-/// Hole byte holding the remaining lives. Port extension: the original format
-/// has no field for them. `0` means "not recorded".
-const HOLE_LIVES: usize = 0;
 /// Hole byte counting the items at [`HOLE_OVERFLOW_ITEMS`] (port extension).
+/// Byte 0 stays unused: older saves kept a life count there.
 const HOLE_OVERFLOW_COUNT: usize = 1;
 /// First hole byte of the items beyond [`SAVE_INVENTORY_CAPACITY`], one byte
 /// each (port extension).
@@ -315,18 +313,10 @@ pub struct JnSaveData {
 }
 
 impl JnSaveData {
-    /// Returns the lives recorded by [`JnFile::set_save_data`], or `None` for
-    /// saves written before lives were recorded.
-    ///
-    /// Only meaningful for save games: authored level files carry leftover
-    /// bytes in the hole.
-    pub fn lives(&self) -> Option<u8> {
-        self.hole.get(HOLE_LIVES).copied().filter(|&n| n > 0)
-    }
-
     /// Returns every saved item, including those beyond the original 16 slots.
     ///
-    /// Only meaningful for save games, like [`Self::lives`].
+    /// Only meaningful for snapshots written by [`JnFile::set_save_data`]:
+    /// authored files hold leftover bytes there.
     pub fn full_inventory(&self) -> Vec<u16> {
         let count = self.hole.get(HOLE_OVERFLOW_COUNT).copied().unwrap_or(0);
         let overflow = self.hole.iter().skip(HOLE_OVERFLOW_ITEMS);
@@ -628,18 +618,10 @@ impl JnFile {
     /// [`SAVE_INVENTORY_CAPACITY`]); the remaining inventory slots and the
     /// trailing hole are zero-filled, matching the Java reference's fresh-save
     /// `writeSaveDataInFile` output.  The source byte offset is preserved.
-    pub fn set_save_data(
-        &mut self,
-        level: u16,
-        health: u16,
-        inventory: &[u16],
-        score: u32,
-        lives: u8,
-    ) {
+    pub fn set_save_data(&mut self, level: u16, health: u16, inventory: &[u16], score: u32) {
         // shortcut: at most 42 items (16 slots + 26 in the hole), raise it if a
         // level set ever hands out more.
         let mut hole = vec![0u8; SAVE_HOLE_LEN];
-        hole[HOLE_LIVES] = lives;
         let mut hole_count = 0u8;
         let overflow = inventory.iter().skip(SAVE_INVENTORY_CAPACITY);
         for (slot, &item) in hole[HOLE_OVERFLOW_ITEMS..].iter_mut().zip(overflow) {
@@ -1146,7 +1128,7 @@ mod tests {
         let mut obj = super::JnObject::spawned(9, 100, 50, 16, 16);
         obj.set_counter(7);
         jn.set_objects(vec![obj]);
-        jn.set_save_data(4, 8, &[1, 3, 8], 12_345, 2);
+        jn.set_save_data(4, 8, &[1, 3, 8], 12_345);
 
         let reparsed = JnFile::from_bytes(jn.to_bytes()).expect("re-parse should succeed");
         check!(reparsed.background().map_code(2, 3) == Some(0x0ABC));
@@ -1157,7 +1139,6 @@ mod tests {
         check!(reparsed.save_data().health() == 8);
         check!(reparsed.save_data().inventory() == [1, 3, 8]);
         check!(reparsed.save_data().score() == 12_345);
-        check!(reparsed.save_data().lives() == Some(2));
         check!(reparsed.save_data().full_inventory() == [1, 3, 8]);
     }
 
@@ -1169,7 +1150,7 @@ mod tests {
     fn save_data_keeps_items_beyond_the_original_slots() {
         let items: Vec<u16> = (0..20).map(|i| i % 11).collect();
         let mut jn = JnFile::blank();
-        jn.set_save_data(1, 6, &items, 0, 3);
+        jn.set_save_data(1, 6, &items, 0);
 
         let reparsed = JnFile::from_bytes(jn.to_bytes()).expect("re-parse should succeed");
         check!(reparsed.save_data().full_inventory() == items);

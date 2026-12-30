@@ -75,8 +75,6 @@ pub struct RuntimeState {
     pub level: i32,
     /// Accumulated score.
     pub score: i32,
-    /// Remaining lives.
-    pub lives: i32,
     /// Current health (lifebar segment count).
     ///
     /// Starts at `defaultLife = 6` from `inventory_conf.json`; maximum is 8.
@@ -130,7 +128,6 @@ impl RuntimeState {
         Self {
             level: MAP_LEVEL,
             score: 0,
-            lives: 3,
             health: 6,
             inventory: vec![InventoryObject::Jill],
             invincibility_ticks: 0,

@@ -336,9 +336,8 @@ impl GameOrchestrator {
     /// Reads back the `(map, level)` JN snapshots, caches the map bytes for the
     /// next `Map` transition, and reconstructs the saved screen: the world map
     /// when the saved level number is [`MAP_LEVEL`], otherwise the level.
-    /// Health, score, inventory, and lives are restored from the reconstructed
-    /// screen's save-data block; a save without a life count (older versions,
-    /// the DOS game) keeps the current one.
+    /// Health, score, and inventory are restored from the reconstructed
+    /// screen's save-data block.
     ///
     /// The restore is **transactional**: every fallible step (parsing the
     /// snapshots, constructing the replacement screen into a fresh dispatcher)
@@ -358,16 +357,10 @@ impl GameOrchestrator {
             self.install_level(map_bytes.clone(), MAP_LEVEL)
                 .map_err(SaveError::Parse)?;
             self.state = self.runtime_state_from(map_jn.save_data());
-            // No level context for a map restore (the player re-enters a level
-            // from the map, which loads it fresh).
-            self.level_jn_bytes = None;
-            self.level_jn_number = None;
         } else {
-            self.install_level(level_bytes.clone(), level_number)
+            self.install_level(level_bytes, level_number)
                 .map_err(SaveError::Parse)?;
             self.state = self.runtime_state_from(level_jn.save_data());
-            self.level_jn_bytes = Some(level_bytes);
-            self.level_jn_number = Some(level_number);
         }
         self.map_jn_bytes = Some(map_bytes);
         self.level_entry_state = Some(self.state.clone());
@@ -384,11 +377,12 @@ impl GameOrchestrator {
     }
 
     /// Makes a [`LevelScreen`] built from `bytes` the active screen, with a
-    /// fresh dispatcher.  Changes nothing on `self` when `bytes` do not parse.
+    /// fresh dispatcher, and keeps `bytes` for a restart.  Changes nothing on
+    /// `self` when `bytes` do not parse.
     fn install_level(&mut self, bytes: Vec<u8>, number: i32) -> Result<(), JnReadError> {
         let mut dispatcher = MessageDispatcher::new();
         let screen = LevelScreen::from_bytes(
-            bytes,
+            bytes.clone(),
             &self.cache,
             number,
             &mut dispatcher,
@@ -396,18 +390,50 @@ impl GameOrchestrator {
         )?;
         self.dispatcher = dispatcher;
         self.handler = Box::new(screen);
+        self.level_jn_bytes = Some(bytes);
+        self.level_jn_number = Some(number);
         Ok(())
     }
 
     /// Opens the world map: the bytes from the last visit, or the authored map
     /// file on the first one.
     fn enter_map(&mut self) -> Result<(), LevelLoadError> {
-        let bytes = match self.map_jn_bytes.clone() {
+        let visited = self.map_jn_bytes.clone();
+        let is_snapshot = visited.is_some();
+        let bytes = match visited {
             Some(bytes) => bytes,
             None => self.read_level_file(&self.episode.map_jn())?,
         };
+        let jn = JnFile::from_bytes(bytes.clone()).map_err(LevelLoadError::Parse)?;
         self.install_level(bytes, MAP_LEVEL)
-            .map_err(LevelLoadError::Parse)
+            .map_err(LevelLoadError::Parse)?;
+        // Authored files carry leftover bytes where snapshots keep the items
+        // beyond slot 16.
+        if is_snapshot {
+            self.begin_level(&jn.save_data().full_inventory());
+        } else {
+            self.begin_level(jn.save_data().inventory());
+        }
+        Ok(())
+    }
+
+    /// Resets health and inventory for a newly entered level or map and keeps
+    /// the result for restarts.
+    ///
+    /// Like Java `loadNewLevelFromMap` and `loadMapFromLevel`, the player
+    /// starts with the `items` stored in the file; only gems and score carry
+    /// over.  Gems in `items` are skipped: Java adds them to the carried ones
+    /// and so duplicates gems on every return to the map.
+    fn begin_level(&mut self, items: &[u16]) {
+        let is_gem = |item: &InventoryObject| *item == InventoryObject::Gem;
+        self.state.inventory.retain(is_gem);
+        let items = items
+            .iter()
+            .filter_map(|&index| InventoryObject::from_index(index))
+            .filter(|item| !is_gem(item));
+        self.state.inventory.splice(0..0, items);
+        self.state.health = RuntimeState::new().health;
+        self.level_entry_state = Some(self.state.clone());
     }
 
     /// Enters level `number` from its authored `file`, at the checkpoint that
@@ -416,16 +442,13 @@ impl GameOrchestrator {
         let mut jn =
             JnFile::from_bytes(self.read_level_file(file)?).map_err(LevelLoadError::Parse)?;
         place_player_at_checkpoint(&mut jn, number);
-        let bytes = jn.to_bytes();
-        self.install_level(bytes.clone(), number)
+        self.install_level(jn.to_bytes(), number)
             .map_err(LevelLoadError::Parse)?;
-        self.level_jn_bytes = Some(bytes);
-        self.level_jn_number = Some(number);
-        self.level_entry_state = Some(self.state.clone());
+        self.begin_level(jn.save_data().inventory());
         Ok(())
     }
 
-    /// Restarts the current level after a death that left lives over.
+    /// Restarts the current level or map after a death.
     ///
     /// Returns `false` when there is no level to restart.
     fn restart_level(&mut self) -> bool {
@@ -444,16 +467,12 @@ impl GameOrchestrator {
         true
     }
 
-    /// Builds a fresh [`RuntimeState`] from a saved JN save-data block,
-    /// keeping the current `lives` when the block has none.
+    /// Builds a fresh [`RuntimeState`] from a saved JN save-data block.
     fn runtime_state_from(&self, save_data: &JnSaveData) -> RuntimeState {
         let mut state = self.state.clone();
         state.level = i32::from(save_data.level() as i16);
         state.health = i32::from(save_data.health());
         state.score = save_data.score() as i32;
-        if let Some(lives) = save_data.lives() {
-            state.lives = i32::from(lives);
-        }
         state.inventory = save_data
             .full_inventory()
             .into_iter()
@@ -469,8 +488,9 @@ impl GameOrchestrator {
     /// from the Java reference). Handlers that do not own a JN file return
     /// `None`, and the stored bytes are left intact so map state survives
     /// trips through the intro/credits screens. The [`ScreenTransition::StartMenu`]
-    /// arm is the exception: returning to the title menu abandons the run, so it
-    /// resets the runtime state and clears the cached bytes.
+    /// arm is the exception: returning to the title menu ends the run, so it
+    /// resets the runtime state and clears the cached bytes, after asking for a
+    /// name when the score makes the high-score table.
     ///
     /// [`map_jn_bytes`]: GameOrchestrator::map_jn_bytes
     fn apply_transition(&mut self, transition: ScreenTransition) {
@@ -491,12 +511,14 @@ impl GameOrchestrator {
 
         match transition {
             ScreenTransition::StartMenu => {
-                // Returning to the title menu abandons any game in progress, so
-                // reset the runtime state (inventory, score, lives) and the
-                // cached level/map bytes. Without this, leaving a level to the
-                // main menu kept the inventory, letting the player re-collect
-                // the same pickups on the next run.
-                self.reset_to_start_menu();
+                // Quitting is the only way a run ends. A qualifying score asks
+                // for a name first; `RecordHighScore` then does the reset.
+                if self.score_qualifies(self.state.score) {
+                    self.dispatcher.clear();
+                    self.handler = Box::new(HighScoreEntryScreen::new(self.state.score));
+                } else {
+                    self.reset_to_start_menu();
+                }
             }
             ScreenTransition::Story => {
                 self.dispatcher.clear();
@@ -579,16 +601,8 @@ impl GameOrchestrator {
                 }
             }
             ScreenTransition::RestartLevel => {
-                // A death consumes one life. When the last one is spent the run
-                // is over; otherwise the level restarts from its entry state.
-                // God mode keeps the life count (so a playtest fall-out respawns
-                // indefinitely without burning through lives).
-                if !self.state.invincible {
-                    self.state.lives -= 1;
-                }
-                if self.state.lives <= 0 {
-                    self.game_over();
-                } else if !self.restart_level() {
+                // Lives are unlimited, as in Java and the game's own help text.
+                if !self.restart_level() {
                     eprintln!("openjill-game: no level to restart; back to the start menu");
                     self.reset_to_start_menu();
                 }
@@ -598,22 +612,6 @@ impl GameOrchestrator {
         // Refresh the (possibly new) handler's save-slot labels: a transition
         // may have built a new screen, and a `PerformSave` changed the names.
         self.push_save_slot_names();
-    }
-
-    /// Ends the current run.
-    ///
-    /// When the final score qualifies for the high-score table, installs the
-    /// [`HighScoreEntryScreen`] so the player can enter a name (recording and
-    /// the reset then happen on the resulting
-    /// [`ScreenTransition::RecordHighScore`]); otherwise resets straight to the
-    /// start menu.
-    fn game_over(&mut self) {
-        if self.score_qualifies(self.state.score) {
-            self.dispatcher.clear();
-            self.handler = Box::new(HighScoreEntryScreen::new(self.state.score));
-        } else {
-            self.reset_to_start_menu();
-        }
     }
 
     /// Returns `true` when `score` would make the high-score table (it is
@@ -968,11 +966,6 @@ mod tests {
             ScreenTransition::RestartLevel,
         ));
         let mut orchestrator = orchestrator_with_handler(handler);
-        // RestartLevel with no cached level bytes and lives intact falls back to
-        // the start menu, which would arm the guard; give it a life budget and
-        // cached bytes so it restarts a level instead.
-        orchestrator.state.lives = 3;
-        write_level_file(&orchestrator, "1.JN1");
 
         // A movement key is held across the transition; it must still carry.
         let mut held = ActiveInput::new();
@@ -1102,18 +1095,14 @@ mod tests {
     fn start_menu_transition_resets_runtime_state_and_caches() {
         let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::StartMenu));
         let mut orchestrator = orchestrator_with_handler(handler);
-        // Simulate a game in progress: stale inventory, score, and cached bytes.
+        // A game in progress without a score, so no high-score entry comes up.
+        // Stale inventory and cached bytes must go.
         orchestrator.state.inventory.push(InventoryObject::Gem);
-        orchestrator.state.score = 1234;
         orchestrator.map_jn_bytes = Some(vec![0u8; JN_MIN_BYTES]);
         write_level_file(&orchestrator, "1.JN1");
 
         orchestrator.tick(&ActiveInput::default());
 
-        assert_eq!(
-            orchestrator.state.score, 0,
-            "score must reset on return to the main menu"
-        );
         assert_eq!(
             orchestrator.state.inventory,
             RuntimeState::new().inventory,
@@ -1238,10 +1227,10 @@ mod tests {
     /// was entered.
     ///
     /// Preconditions: the active handler is the world map; no level bytes are
-    /// cached; the state carries a score, two lives and more than 16 items.
+    /// cached; the state carries a score and more than 16 items.
     ///
     /// Invariants asserted: the save succeeds, and restoring it returns to the
-    /// map with the score, lives and every item intact.
+    /// map with the score and every item intact.
     #[test]
     fn map_save_restores_to_the_map_with_progress() {
         let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Map));
@@ -1252,7 +1241,6 @@ mod tests {
 
         let items = vec![InventoryObject::Gem; 20];
         orchestrator.state.score = 5000;
-        orchestrator.state.lives = 2;
         orchestrator.state.inventory = items.clone();
         orchestrator.save_to_slot(0, "MAP").expect("save succeeds");
 
@@ -1261,7 +1249,6 @@ mod tests {
 
         assert!(orchestrator.handler.is_world_map());
         assert_eq!(orchestrator.state.score, 5000);
-        assert_eq!(orchestrator.state.lives, 2);
         assert_eq!(orchestrator.state.inventory, items);
     }
 
@@ -1425,15 +1412,15 @@ mod tests {
         assert_eq!(orchestrator.handler.level_jn_bytes(), cached_bytes);
     }
 
-    /// Unit under test: a death with the last life spent triggers game over -
-    /// the final score is recorded in the high-score table, the runtime state
-    /// resets, and play returns to the start menu.
+    /// Unit under test: deaths and quitting in `apply_transition`.
     ///
-    /// Preconditions: the orchestrator has entered a level (so restart has
-    /// cached bytes and an entry-state snapshot) and carries a score; the
-    /// runtime starts with three lives.
+    /// Preconditions: the orchestrator has entered a level and carries a score
+    /// that makes the high-score table.
+    ///
+    /// Invariants asserted: any number of deaths restarts the level; quitting
+    /// asks for a name, records the score, and starts a fresh game.
     #[test]
-    fn game_over_after_lives_exhausted_records_score_and_resets() {
+    fn deaths_are_unlimited_and_quitting_records_the_score() {
         let handler = Box::new(OneShotTransitionHandler::new(ScreenTransition::Level {
             file: String::from("1.JN1"),
             number: 1,
@@ -1443,16 +1430,11 @@ mod tests {
         orchestrator.state.score = 500;
         orchestrator.tick(&ActiveInput::default());
 
-        // Three deaths exhaust the three starting lives (3 -> 2 -> 1 -> 0); the
-        // third is game over, which (with a qualifying score) opens the
-        // high-score name-entry screen.
-        for _ in 0..3 {
-            orchestrator.dispatcher_mut().send(
-                openjill_core::MessageType::DieRestartLevel,
-                openjill_core::MessagePayload::None,
-            );
-            drive_message_box_countdown(&mut orchestrator);
+        for _ in 0..10 {
+            orchestrator.force_transition(ScreenTransition::RestartLevel);
+            assert!(orchestrator.handler.level_jn_bytes().is_some());
         }
+        orchestrator.force_transition(ScreenTransition::StartMenu);
 
         // The run is not recorded or reset yet - the entry screen is up.
         assert_eq!(
@@ -1472,12 +1454,56 @@ mod tests {
             500,
             "final score must be recorded in the high-score table"
         );
-        assert_eq!(orchestrator.state.lives, 3, "runtime state must reset");
         assert_eq!(orchestrator.state.score, 0, "runtime state must reset");
         assert!(
             orchestrator.level_jn_number.is_none(),
-            "level caches must clear on game over"
+            "level caches must clear when the run ends"
         );
+    }
+
+    /// Unit under test: `enter_level`, `enter_map` and `restart_level`.
+    ///
+    /// Preconditions: the player reaches level 1 and later the map with items,
+    /// gems, and low health; the level file stores Jill and a knife.
+    ///
+    /// Invariants asserted: a level starts with its stored items plus the
+    /// carried gems and full health; the map gives back its own items with the
+    /// current gems, not both gem sets; a death on the map restarts the map
+    /// and not the level played before.
+    #[test]
+    fn levels_start_with_their_own_items_and_the_carried_gems() {
+        use InventoryObject::{Blade, Gem, Jill, Knife, RedKey};
+        let level = |items: &[u16]| {
+            let mut jn = JnFile::blank();
+            jn.set_save_data(1, 6, items, 0);
+            jn.to_bytes()
+        };
+        let mut orchestrator = orchestrator_with_handler(Box::new(OneShotTransitionHandler::new(
+            ScreenTransition::Map,
+        )));
+        let dir = orchestrator.saves.dir_path().to_path_buf();
+        std::fs::write(dir.join("MAP.JN1"), level(&[0])).expect("map writes");
+        std::fs::write(dir.join("1.JN1"), level(&[0, 2])).expect("level writes");
+        orchestrator.tick(&ActiveInput::default());
+        assert_eq!(orchestrator.state.inventory, [Jill]);
+
+        orchestrator.state.inventory = vec![Jill, Blade, Gem];
+        orchestrator.state.health = 2;
+        orchestrator.force_transition(ScreenTransition::Level {
+            file: String::from("1.JN1"),
+            number: 1,
+        });
+        assert_eq!(orchestrator.state.inventory, [Jill, Knife, Gem]);
+        assert_eq!(orchestrator.state.health, 6);
+
+        orchestrator.state.inventory = vec![Jill, RedKey, Gem, Gem];
+        orchestrator.state.health = 1;
+        orchestrator.force_transition(ScreenTransition::Map);
+        assert_eq!(orchestrator.state.inventory, [Jill, Blade, Gem, Gem]);
+        assert_eq!(orchestrator.state.health, 6);
+
+        orchestrator.force_transition(ScreenTransition::RestartLevel);
+        assert!(orchestrator.handler.is_world_map());
     }
 
     /// Unit under test: [`GameOrchestrator::save_to_slot`] reports

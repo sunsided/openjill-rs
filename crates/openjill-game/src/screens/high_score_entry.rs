@@ -1,6 +1,6 @@
-//! High-score name-entry screen shown on game over for a qualifying score.
+//! High-score name-entry screen shown on quitting with a qualifying score.
 //!
-//! Installed by the orchestrator from `game_over` when the final score would
+//! Installed by the orchestrator on quitting when the final score would
 //! make the high-score table. The player types a name (via the keyboard
 //! text-input channel on [`RuntimeState::text_input`]); confirming emits a
 //! [`ScreenTransition::RecordHighScore`] which the orchestrator records before

@@ -557,7 +557,7 @@ pub struct LevelScreen {
     /// [`LevelScreen::new`].
     ///
     /// Drained every tick by [`LevelScreen::pump_status_inbox`] so the
-    /// matching effects (score and lives accumulation, inventory append,
+    /// matching effects (score and health accumulation, inventory append,
     /// status-bar text reset) land on the same frame the dispatcher delivered
     /// the message.
     status_inbox: StatusInbox,
@@ -1297,7 +1297,7 @@ impl LevelScreen {
     }
 
     /// Drains the status-update inbox and applies each entry to the shared
-    /// [`RuntimeState`] (score, lives, inventory) plus the local status-bar
+    /// [`RuntimeState`] (score, health, inventory) plus the local status-bar
     /// text fields.
     ///
     /// Mirrors the [`PendingRequest`] inbox drain: handlers registered in
@@ -1356,7 +1356,7 @@ impl LevelScreen {
     }
 
     /// Builds the dynamic status-bar overlay render commands for the current
-    /// tick: score digits, lives digit, inventory item grid, and the
+    /// tick: score digits, health bar, inventory item grid, and the
     /// status-bar message text (when present).
     ///
     /// Each subsection emits a [`RenderCommand::FillRect`] erase followed by
@@ -1735,7 +1735,6 @@ impl LevelScreen {
             state.health.max(0) as u16,
             &inventory,
             state.score.max(0) as u32,
-            state.lives.clamp(0, i32::from(u8::MAX)) as u8,
         );
         jn
     }
@@ -4008,13 +4007,12 @@ mod tests {
     }
 
     /// Unit under test: [`MessageType::InventoryLife`] adjusts the health bar
-    /// (Java `INVENTORY_LIFE` targets the life bar, not the lives counter).
+    /// (Java `INVENTORY_LIFE` targets the life bar).
     ///
     /// Preconditions: `RuntimeState::new()` starts at 6 health; a -1
     /// `InventoryLife` message is sent.
     ///
-    /// Invariants asserted: after the tick, `state.health == 5` and the lives
-    /// counter is untouched.
+    /// Invariants asserted: after the tick, `state.health == 5`.
     #[test]
     fn inventory_life_message_adjusts_health_bar() {
         let bytes = jn_bytes_with_objects(&[]);
@@ -4025,10 +4023,6 @@ mod tests {
         let mut state = RuntimeState::new();
         screen.tick(&input, &mut state);
         assert_eq!(state.health, 5);
-        assert_eq!(
-            state.lives, 3,
-            "lives counter is independent of the life bar"
-        );
     }
 
     /// Unit under test: the NOISE / TURTLE control-panel toggles flip on the
@@ -4184,23 +4178,6 @@ mod tests {
             unreachable!("score_draw_text guarantees DrawText");
         };
         assert_eq!(text, "0");
-    }
-
-    /// Unit under test: a large `state.lives` value is left untouched by tick.
-    ///
-    /// Preconditions: fresh screen; `state.lives` pre-seeded to 25.
-    ///
-    /// Invariants asserted: `state.lives` is unchanged after the tick.
-    #[test]
-    fn lives_draw_text_clamps_to_single_digit_when_state_exceeds_cap() {
-        let bytes = jn_bytes_with_objects(&[]);
-        let (mut screen, _dispatcher) = screen_with_dispatcher(bytes, 1);
-
-        let input = ActiveInput::new();
-        let mut state = RuntimeState::new();
-        state.lives = 25;
-        screen.tick(&input, &mut state);
-        assert_eq!(state.lives, 25, "underlying state must be left untouched");
     }
 
     /// Unit under test: a negative `InventoryLife` delta cannot drive the
