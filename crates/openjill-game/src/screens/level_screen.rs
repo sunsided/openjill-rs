@@ -32,6 +32,7 @@ use openjill_data::jn::{JnFile, JnObject, JnReadError};
 use openjill_data::vcl::VclTextEntry;
 
 use crate::asset_cache::AssetCache;
+use crate::entities::backgrounds::looks::CellLooks;
 use crate::entities::objects::blade::BLADE_TYPE;
 use crate::entities::objects::enemy_shared::slide_x;
 use crate::entities::objects::firebird_player::{FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE};
@@ -538,6 +539,10 @@ pub struct LevelScreen {
     jn_bytes: Vec<u8>,
     /// Parsed `JILL.DMA`, used to build background cells that change in play.
     dma: DmaFile,
+    /// Animated and composed pictures of background cells.
+    cell_looks: CellLooks,
+    /// Ticks the world has run, for the background animation.
+    background_clock: u32,
     /// Current level number; used to look up the checkpoint object and the
     /// per-level message text from `level_messagebox_vga.json`.
     level_number: i32,
@@ -782,6 +787,8 @@ impl LevelScreen {
         Self {
             jn,
             jn_bytes,
+            cell_looks: CellLooks::new(&dma),
+            background_clock: 0,
             dma,
             level_number,
             viewport_x,
@@ -1385,8 +1392,11 @@ impl LevelScreen {
             backgrounds,
             objects,
             entity_dispatcher,
+            cell_looks,
+            background_clock,
             ..
         } = self;
+        *background_clock = background_clock.wrapping_add(u32::from(run));
         let height = backgrounds.height as i32;
         let width = backgrounds.width as i32;
         let player_idx = objects.iter().position(|obj| obj.is_player());
@@ -1426,8 +1436,26 @@ impl LevelScreen {
                 // because `world_origin_x = -viewport_x`.
                 let screen_x = GAME_AREA_X + cell_pixel_x - world_origin_x;
                 let screen_y = GAME_AREA_Y + cell_pixel_y - world_origin_y;
-                if let Some(cmd) = cell.draw(screen_x, screen_y) {
-                    commands.push(cmd);
+                let standard = cell.draw(screen_x, screen_y);
+                let special = cell_looks.tiles(*background_clock, |dx, dy| {
+                    let x = usize::try_from(cell_x + dx).ok()?;
+                    let y = usize::try_from(cell_y + dy).ok()?;
+                    backgrounds.get(x, y)?.dma_map_code()
+                });
+                match special {
+                    Some(tiles) => {
+                        commands.extend(tiles.into_iter().map(|(tileset, tile)| {
+                            RenderCommand::Blit {
+                                tileset,
+                                tile,
+                                x: screen_x,
+                                y: screen_y,
+                                opaque: false,
+                                clip: Some(GAME_AREA_CLIP),
+                            }
+                        }));
+                    }
+                    None => commands.extend(standard),
                 }
             }
         }

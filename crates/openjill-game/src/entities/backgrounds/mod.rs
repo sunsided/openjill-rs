@@ -11,6 +11,7 @@ pub mod froof;
 pub mod kill_lava;
 pub mod kill_two;
 pub mod kill_water;
+pub mod looks;
 pub mod spike;
 pub mod standard;
 pub mod wood_torch;
