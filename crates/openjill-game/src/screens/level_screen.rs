@@ -182,27 +182,16 @@ const SCORE_COLOR: u8 = 4;
 /// Pixel width of one small-font glyph (confirmed from JILL1.SHA font tileset 2).
 const SMALL_FONT_CHAR_W: i32 = 6;
 
-/// Width in pixels of the FillRect erase region behind the score digits.
-///
-/// Covers the maximum right-aligned score area: `SCORE_DIGITS` glyphs of
-/// `SMALL_FONT_CHAR_W` each, left-edge at `SCORE_X_INV - SCORE_DIGITS * SMALL_FONT_CHAR_W`.
-const SCORE_ERASE_W: u32 = (SCORE_DIGITS as i32 * SMALL_FONT_CHAR_W) as u32;
-
-/// Height in pixels of the FillRect erase region behind the score digits.
-///
-/// One small-font row (6 px) plus two pixels of vertical slack.
-const SCORE_ERASE_H: u32 = 8;
-
 /// EGA palette index used to erase the score region before each redraw.
 ///
 /// Sourced from `OpenJill/src/main/resources/inventory_conf.json`
 /// `backgroundColor` (the inventory area's flat background fill).
 const INVENTORY_BG_COLOR: u8 = 8;
 
-/// Number of zero-padded decimal digits drawn for the score value.
+/// Background color of the inventory area in the frame after a hit.
 ///
-/// Matches the original game's six-digit score display.
-const SCORE_DIGITS: usize = 6;
+/// REVERSE-ENGINEERED: `backgroundHitPlayerColor` in `inventory_conf.json`.
+const INVENTORY_HURT_COLOR: u8 = 4;
 
 /// Maximum displayable score value (`10^SCORE_DIGITS - 1`).
 ///
@@ -254,7 +243,7 @@ const LIFEBAR_TILESET: u8 = 14;
 /// Tile index for one health bar segment (drawn once per health point).
 /// Sourced from `inventory_conf.json` `lifebarPictureStart.tile`.
 const LIFEBAR_TILE: u16 = 42;
-/// Tile index for the bar end-cap (drawn once, left of segments).
+/// Tile index for the bar end-cap (drawn once, right of the segments).
 /// Sourced from `inventory_conf.json` `lifebarPictureEnd.tile`.
 const LIFEBAR_END_TILE: u16 = 43;
 /// Inventory-area-local X where the first segment is drawn.
@@ -272,12 +261,6 @@ const LIFEBAR_STEP: i32 = 3;
 /// Maximum segment count (full health).
 /// Sourced from `inventory_conf.json` `maxLife`.
 const LIFEBAR_MAX: i32 = 8;
-/// Pixel width of one lifebar tile (segment or end-cap).
-/// Confirmed from JILL1.SHA tileset 14: tile[42] and tile[43] are both 4×6 px.
-const LIFEBAR_TILE_W: i32 = 4;
-/// Pixel height of the FillRect that erases the lifebar region before redraw.
-const LIFEBAR_ERASE_H: u32 = 8;
-
 /// Inventory-area-local X of the "level" static label.
 /// Sourced from `inventory_conf.json` `text[1].x`.
 const LEVEL_LABEL_X_INV: i32 = 1;
@@ -558,6 +541,10 @@ pub struct LevelScreen {
     /// Pixels by which looking down has moved the view below the player's
     /// normal position; contained in [`Self::viewport_y`].
     look_shift: i32,
+    /// Health in the last drawn frame; a lower value flashes the inventory.
+    shown_health: i32,
+    /// `true` while P has stopped the game.
+    paused: bool,
     /// Pending transition request received from the dispatcher.
     pending: Option<PendingRequest>,
     /// Remaining ticks before applying the pending transition.
@@ -803,6 +790,8 @@ impl LevelScreen {
             viewport_x,
             viewport_y,
             look_shift: 0,
+            shown_health: 0,
+            paused: false,
             pending: None,
             message_ticks: 0,
             message_key_released: false,
@@ -1592,8 +1581,20 @@ impl LevelScreen {
     /// without leaving glyph ghosts behind from earlier values, matching the
     /// "FillRect then redraw" pattern the Java reference implements for
     /// `InventoryPointMessage` / `InventoryLifeMessage` / `InventoryItemMessage`.
-    fn render_dynamic_status(&self, state: &RuntimeState) -> Vec<RenderCommand> {
-        let mut commands = Vec::new();
+    ///
+    /// `hurt` shows the inventory area in the damage color.
+    fn render_dynamic_status(&self, state: &RuntimeState, hurt: bool) -> Vec<RenderCommand> {
+        let mut commands = vec![RenderCommand::FillRect {
+            x: INVENTORY_AREA_X,
+            y: INVENTORY_AREA_Y,
+            width: INVENTORY_AREA_W,
+            height: INVENTORY_AREA_H,
+            color: if hurt {
+                INVENTORY_HURT_COLOR
+            } else {
+                INVENTORY_BG_COLOR
+            },
+        }];
 
         // The map label shows the level number inside a level.
         let place = if self.level_number == MAP_LEVEL {
@@ -1653,35 +1654,19 @@ impl LevelScreen {
             });
         }
 
-        // Health bar: end-cap + one segment tile per health point.
-        // Erase the whole bar region first so lost health points don't ghost.
-        // Clamp the right edge to the inventory area width so the FillRect
-        // does not bleed one pixel into the vertical frame border.
-        let erase_start_x = INVENTORY_AREA_X + LIFEBAR_END_X_INV;
-        let erase_right_inv = (LIFEBAR_X_INV + LIFEBAR_MAX * LIFEBAR_STEP + LIFEBAR_TILE_W)
-            .min(INVENTORY_AREA_W as i32);
-        let erase_w = (erase_right_inv - LIFEBAR_END_X_INV).max(0) as u32;
-        commands.push(RenderCommand::FillRect {
-            x: erase_start_x,
-            y: INVENTORY_AREA_Y + LIFEBAR_Y_INV,
-            width: erase_w,
-            height: LIFEBAR_ERASE_H,
-            color: INVENTORY_BG_COLOR,
-        });
-        commands.push(RenderCommand::Blit {
-            tileset: LIFEBAR_TILESET,
-            tile: LIFEBAR_END_TILE,
-            x: INVENTORY_AREA_X + LIFEBAR_END_X_INV,
-            y: INVENTORY_AREA_Y + LIFEBAR_Y_INV,
-            opaque: false,
-            clip: Some(INVENTORY_AREA_CLIP),
-        });
+        // Health bar: one segment per health point, the last one with a cap.
         let health = state.health.clamp(0, LIFEBAR_MAX);
         for i in 0..health {
+            let last = i == health - 1;
+            let x_inv = if last && i > 0 {
+                LIFEBAR_END_X_INV
+            } else {
+                LIFEBAR_X_INV
+            };
             commands.push(RenderCommand::Blit {
                 tileset: LIFEBAR_TILESET,
-                tile: LIFEBAR_TILE,
-                x: INVENTORY_AREA_X + LIFEBAR_X_INV + i * LIFEBAR_STEP,
+                tile: if last { LIFEBAR_END_TILE } else { LIFEBAR_TILE },
+                x: INVENTORY_AREA_X + x_inv + i * LIFEBAR_STEP,
                 y: INVENTORY_AREA_Y + LIFEBAR_Y_INV,
                 opaque: false,
                 clip: Some(INVENTORY_AREA_CLIP),
@@ -1695,15 +1680,6 @@ impl LevelScreen {
         let score_str = display_score.to_string();
         let score_draw_x =
             INVENTORY_AREA_X + SCORE_X_INV - score_str.len() as i32 * SMALL_FONT_CHAR_W;
-        let score_erase_x =
-            INVENTORY_AREA_X + SCORE_X_INV - SCORE_DIGITS as i32 * SMALL_FONT_CHAR_W;
-        commands.push(RenderCommand::FillRect {
-            x: score_erase_x,
-            y: INVENTORY_AREA_Y + SCORE_Y_INV,
-            width: SCORE_ERASE_W,
-            height: SCORE_ERASE_H,
-            color: INVENTORY_BG_COLOR,
-        });
         commands.push(RenderCommand::DrawText {
             text: score_str,
             x: score_draw_x,
@@ -1713,43 +1689,19 @@ impl LevelScreen {
             clip: None,
         });
 
-        // Inventory item grid: erase the grid block and blit each carried
-        // item in row-major order until the grid is full.
-        //
-        // The `itemConf` rectangle declared in `inventory_conf.json`
-        // (4 cols × 3 rows × 16 px pitch starting at inventory-local
-        // `(2, 27)`) extends two pixels past the inventory area's right
-        // edge and six pixels past its bottom edge.  The erase rect is
-        // clamped to the inventory interior so the fill does not punch
-        // through the surrounding vertical bar tile column (`x = 72`) or
-        // the lower horizontal bar / `"INVENTORY"` label band
-        // (`y ≥ 176`), and every grid `Blit` carries the
-        // [`INVENTORY_AREA_CLIP`] so the rightmost icon column's two-pixel
-        // overflow is silently clipped the same way the Java reference's
-        // backing `BufferedImage` clips it.
+        // Inventory item grid, filled column by column.  The grid extends two
+        // pixels past the inventory area's right edge and six past its bottom
+        // edge, so every icon is clipped like in the Java reference.
         let grid_screen_x = INVENTORY_AREA_X + ITEM_GRID_X_INV;
         let grid_screen_y = INVENTORY_AREA_Y + ITEM_GRID_Y_INV;
-        let inv_right = INVENTORY_AREA_X + INVENTORY_AREA_W as i32;
-        let inv_bottom = INVENTORY_AREA_Y + INVENTORY_AREA_H as i32;
-        let grid_right = grid_screen_x + ITEM_GRID_COLS as i32 * ITEM_GRID_PITCH;
-        let grid_bottom = grid_screen_y + ITEM_GRID_ROWS as i32 * ITEM_GRID_PITCH;
-        let erase_w = (grid_right.min(inv_right) - grid_screen_x).max(0) as u32;
-        let erase_h = (grid_bottom.min(inv_bottom) - grid_screen_y).max(0) as u32;
-        commands.push(RenderCommand::FillRect {
-            x: grid_screen_x,
-            y: grid_screen_y,
-            width: erase_w,
-            height: erase_h,
-            color: INVENTORY_BG_COLOR,
-        });
         for (index, item) in state
             .inventory
             .iter()
             .take(ITEM_GRID_ROWS * ITEM_GRID_COLS)
             .enumerate()
         {
-            let col = (index % ITEM_GRID_COLS) as i32;
-            let row = (index / ITEM_GRID_COLS) as i32;
+            let col = (index / ITEM_GRID_ROWS) as i32;
+            let row = (index % ITEM_GRID_ROWS) as i32;
             // Items with no configured icon (Firebird) occupy their grid slot
             // but draw nothing, matching the Java `InventoryArea`.
             let Some((tileset, tile)) = inventory_item_tile(*item) else {
@@ -1771,6 +1723,19 @@ impl LevelScreen {
         if let Some(text) = self.status_text.as_ref() {
             commands.extend(message_bar_commands(text));
         }
+
+        // Control-panel names of what the jump and throw keys do now.
+        let carries = |item| state.inventory.contains(&item);
+        let (jump, throw) = if self.objects.iter().any(|obj| obj.is_firebird()) {
+            ("flap", "fire")
+        } else if carries(InventoryObject::Blade) {
+            ("jump", "blade")
+        } else if carries(InventoryObject::Knife) {
+            ("jump", "knife")
+        } else {
+            ("jump", "")
+        };
+        commands.extend(crate::status_bar::control_action_commands(jump, throw));
 
         // Control-panel NOISE / TURTLE toggle indicators, reflecting state.
         commands.extend(crate::status_bar::control_toggle_commands(
@@ -1839,6 +1804,18 @@ impl LevelScreen {
             && let Some(name) = self.control_menu.as_mut().and_then(|m| m.name.as_mut())
         {
             push_typed(name, text_input, SAVE_NAME_MAX);
+        }
+
+        // Outside a name, digits pick a slot and Y / N an answer.
+        if !in_name_entry && let Some(menu) = self.control_menu.as_mut() {
+            let is_exit = menu.kind == ControlMenuKind::Exit;
+            let picked = text_input.iter().rev().find_map(|key| match key {
+                'y' | 'Y' if is_exit => Some(0),
+                'n' | 'N' if is_exit => Some(1),
+                _ if is_exit => None,
+                key => slot_for_key(*key),
+            });
+            menu.cursor = picked.unwrap_or(menu.cursor);
         }
 
         // While a name is typed only Enter confirms: Space and Shift map to
@@ -2013,6 +1990,10 @@ impl ScreenHandler for LevelScreen {
         }
         self.god_key_was_down = god_down;
 
+        if toggles_active && state.text_input.iter().any(|c| matches!(c, 'p' | 'P')) {
+            self.paused = !self.paused;
+        }
+
         // Control-panel SAVE / RESTORE: open the slot-picker overlay on the
         // rising edge (only when no menu and no level-change box are already
         // up). While the overlay is open, drive it instead; the world stays
@@ -2102,8 +2083,11 @@ impl ScreenHandler for LevelScreen {
         // the freeze for the *whole* tick that handled a menu confirm/cancel, so
         // the throw/jump press that closes the menu does not also drive the
         // player or advance the world a frame before the save snapshot is taken.
-        let run_world =
-            run_world && self.pending.is_none() && self.control_menu.is_none() && !menu_was_open;
+        let run_world = run_world
+            && !self.paused
+            && self.pending.is_none()
+            && self.control_menu.is_none()
+            && !menu_was_open;
         if run_world {
             // The contact immunity after a hit runs in world time, so a pause
             // does not use it up.
@@ -2143,10 +2127,12 @@ impl ScreenHandler for LevelScreen {
         ));
         commands.extend(obj_commands);
 
+        let hurt = state.health < self.shown_health;
+        self.shown_health = state.health;
         // Dynamic status-bar overlay sits on top of the game-area commands so
         // its message-bar text and per-tick score/lives/inventory digits paint
         // over the static status-bar mosaic prepended by the orchestrator.
-        commands.extend(self.render_dynamic_status(state));
+        commands.extend(self.render_dynamic_status(state, hurt));
 
         if self.pending.is_some() && !self.message_text.is_empty() {
             commands.extend(render_message_box(&self.message_text));
@@ -2323,6 +2309,12 @@ impl MessageHandler for StatusInboxHandler {
             queue.push(update);
         }
     }
+}
+
+/// Returns the save slot a typed digit stands for.
+pub(crate) fn slot_for_key(key: char) -> Option<usize> {
+    let slot = key.to_digit(10)? as usize;
+    (slot < SAVE_SLOT_COUNT).then_some(slot)
 }
 
 /// Consumes a [`PendingRequest`] and yields the [`ScreenTransition`]
@@ -4489,9 +4481,9 @@ mod tests {
             state.inventory,
             vec![InventoryObject::Jill, InventoryObject::Gem]
         );
-        // JILL token occupies slot 0 (col 0); gem lands in slot 1 (col 1).
-        let target_x = INVENTORY_AREA_X + super::ITEM_GRID_X_INV + super::ITEM_GRID_PITCH;
-        let target_y = INVENTORY_AREA_Y + super::ITEM_GRID_Y_INV;
+        // The Jill token comes first; the gem lands below it.
+        let target_x = INVENTORY_AREA_X + super::ITEM_GRID_X_INV;
+        let target_y = INVENTORY_AREA_Y + super::ITEM_GRID_Y_INV + super::ITEM_GRID_PITCH;
         let grid_blit = result.commands.iter().find(|cmd| {
             matches!(
                 cmd,
@@ -4636,56 +4628,48 @@ mod tests {
         }
     }
 
-    /// Unit under test: the inventory grid erase `FillRect` is clamped to
-    /// the inventory area's interior.
+    /// Unit under test: the inventory background after a hit.
     ///
-    /// Preconditions: fresh screen; one tick.
-    ///
-    /// Invariants asserted: the grid erase `FillRect` does not extend past
-    /// `INVENTORY_AREA_X + INVENTORY_AREA_W` on the right, nor past
-    /// `INVENTORY_AREA_Y + INVENTORY_AREA_H` on the bottom.
+    /// Invariants asserted: losing health shows the damage color for exactly
+    /// one frame; the first frame of a level never does.
     #[test]
-    fn inventory_grid_erase_stays_inside_inventory_area() {
-        use openjill_core::layout::{INVENTORY_AREA_H, INVENTORY_AREA_W};
-        let bytes = jn_bytes_with_objects(&[]);
-        let (mut screen, _dispatcher) = screen_with_dispatcher(bytes, 1);
-
-        let input = ActiveInput::new();
+    fn losing_health_flashes_the_inventory_once() {
+        let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
         let mut state = RuntimeState::new();
-        let result = screen.tick(&input, &mut state);
-
-        let grid_x = INVENTORY_AREA_X + super::ITEM_GRID_X_INV;
-        let grid_y = INVENTORY_AREA_Y + super::ITEM_GRID_Y_INV;
-        let inv_right = INVENTORY_AREA_X + INVENTORY_AREA_W as i32;
-        let inv_bottom = INVENTORY_AREA_Y + INVENTORY_AREA_H as i32;
-        let erase = result
-            .commands
-            .iter()
-            .find(|cmd| {
-                matches!(
-                    cmd,
-                    RenderCommand::FillRect { x, y, .. } if *x == grid_x && *y == grid_y
-                )
+        let mut background = |health: i32| {
+            state.health = health;
+            let commands = screen.tick(&ActiveInput::new(), &mut state).commands;
+            commands.iter().find_map(|command| match command {
+                RenderCommand::FillRect { x, y, color, .. }
+                    if (*x, *y) == (INVENTORY_AREA_X, INVENTORY_AREA_Y) =>
+                {
+                    Some(*color)
+                }
+                _ => None,
             })
-            .expect("expected a grid erase FillRect");
-        let RenderCommand::FillRect {
-            x,
-            y,
-            width,
-            height,
-            ..
-        } = erase
-        else {
-            unreachable!("filter guarantees FillRect");
         };
-        assert!(
-            x + *width as i32 <= inv_right,
-            "grid erase must not extend past the inventory right edge"
-        );
-        assert!(
-            y + *height as i32 <= inv_bottom,
-            "grid erase must not extend past the inventory bottom edge"
-        );
+        assert_eq!(background(6), Some(8));
+        assert_eq!(background(5), Some(4));
+        assert_eq!(background(5), Some(8));
+    }
+
+    /// Unit under test: the P key.
+    ///
+    /// Preconditions: the immunity after a hit is running; it counts down only
+    /// while the world runs.
+    ///
+    /// Invariants asserted: the first press stops the world, the second lets
+    /// it run on.
+    #[test]
+    fn p_pauses_the_world() {
+        let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
+        let mut state = RuntimeState::new();
+        state.invincibility_ticks = 20;
+        for (keys, expected) in [("", 19), ("p", 19), ("", 19), ("P", 18), ("", 17)] {
+            state.text_input = keys.chars().collect();
+            screen.tick(&ActiveInput::new(), &mut state);
+            assert_eq!(state.invincibility_ticks, expected);
+        }
     }
 
     /// Unit under test: [`MessageType::StatusBarText`] writes a `DrawText`

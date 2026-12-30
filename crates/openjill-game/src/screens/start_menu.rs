@@ -10,6 +10,7 @@
 
 use crate::screens::intro_background::render_intro_background;
 use crate::screens::jn_object_layer::render_jn_object_layer;
+use crate::screens::level_screen::slot_for_key;
 use crate::screens::text_box::TextBox;
 use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
 use openjill_core::layout::BLOCK_SIZE_I;
@@ -206,7 +207,8 @@ impl StartMenuScreen {
 
 impl ScreenHandler for StartMenuScreen {
     /// Renders one start-menu tick, processes input, and optionally transitions.
-    fn tick(&mut self, input: &ActiveInput, _state: &mut RuntimeState) -> TickResult {
+    fn tick(&mut self, input: &ActiveInput, state: &mut RuntimeState) -> TickResult {
+        self.select_by_key(&state.text_input);
         let transition = self.process_input(input);
         let commands = self.render_frame();
         self.cursor_index = (self.cursor_index + 1) % MENU_CURSOR_FRAMES;
@@ -224,6 +226,26 @@ impl ScreenHandler for StartMenuScreen {
 }
 
 impl StartMenuScreen {
+    /// Moves the cursor to the entry whose first letter was typed, or to the
+    /// save slot whose digit was typed.
+    fn select_by_key(&mut self, typed: &[char]) {
+        for key in typed {
+            match self.overlay {
+                Overlay::None => {
+                    let entry = MENU_LAYOUT
+                        .items
+                        .iter()
+                        .position(|item| item.text.starts_with(key.to_ascii_lowercase()));
+                    self.selected = entry.unwrap_or(self.selected);
+                }
+                Overlay::LoadGame => {
+                    self.load_cursor = slot_for_key(*key).unwrap_or(self.load_cursor);
+                }
+                Overlay::TextBox(_) => {}
+            }
+        }
+    }
+
     /// Processes the active input set and updates overlay/selection/transition.
     ///
     /// Menu input is latched to the **per-command rising edge**: only keys that
@@ -815,7 +837,7 @@ fn parse_menu_layout() -> MenuLayout {
 
 #[cfg(test)]
 mod tests {
-    use super::StartMenuScreen;
+    use super::{MENU_LAYOUT, StartMenuScreen};
     use openjill_core::runtime::RuntimeState;
     use openjill_core::{
         ActiveInput, InputCommand, RenderCommand, ScreenHandler, ScreenTransition,
@@ -907,6 +929,23 @@ mod tests {
         let transition = screen.tick(&input, &mut RuntimeState::new()).transition;
         screen.tick(&ActiveInput::new(), &mut RuntimeState::new());
         transition
+    }
+
+    /// Unit under test: typed letters and digits in the start menu.
+    ///
+    /// Invariants asserted: a letter selects its entry without starting it, an
+    /// unknown letter changes nothing, and in the load menu a digit selects a
+    /// save slot.
+    #[test]
+    fn typed_keys_move_the_cursor() {
+        let mut screen = menu();
+        screen.select_by_key(&['c']);
+        assert_eq!(MENU_LAYOUT.items[screen.selected].text, "credits");
+        screen.select_by_key(&['x']);
+        assert_eq!(MENU_LAYOUT.items[screen.selected].text, "credits");
+        screen.apply_value(1);
+        screen.select_by_key(&['3', '9']);
+        assert_eq!(screen.load_cursor, 3);
     }
 
     /// Unit under test: `StartMenuScreen::tick` — confirms item 0 ("play") via

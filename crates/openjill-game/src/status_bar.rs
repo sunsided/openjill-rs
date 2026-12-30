@@ -281,16 +281,70 @@ fn parse_special_key_entry(entry: &serde_json::Value, dx: i32, dy: i32) -> Optio
     })
 }
 
+/// Builds the commands that name what the jump and throw keys do.
+///
+/// Mirrors the `keysControlText` switch of the Java `ControlArea`; `jump` and
+/// `throw` replace the names in the static panel.
+pub fn control_action_commands(jump: &str, throw: &str) -> Vec<RenderCommand> {
+    static ROWS: LazyLock<Vec<(String, i32, i32, u8)>> = LazyLock::new(|| {
+        let ctrl: serde_json::Value = serde_json::from_str(CONTROL_AREA_JSON).unwrap_or_default();
+        let entries = ctrl.get("text").and_then(|text| text.as_array());
+        entries
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                Some((
+                    entry.get("text")?.as_str()?.to_string(),
+                    i32::try_from(entry.get("x")?.as_i64()?).ok()? + CONTROL_AREA_X,
+                    i32::try_from(entry.get("y")?.as_i64()?).ok()? + CONTROL_AREA_Y,
+                    u8::try_from(entry.get("color")?.as_u64()?).ok()?,
+                ))
+            })
+            .collect()
+    });
+    let mut commands = Vec::new();
+    for (placeholder, x, y, color_index) in ROWS.iter() {
+        let text = match placeholder.as_str() {
+            "-ctrl-" => jump,
+            "-alt-" => throw,
+            _ => continue,
+        };
+        commands.push(RenderCommand::FillRect {
+            x: *x,
+            y: *y,
+            // Stay inside the panel: the frame starts right behind it.
+            width: ACTION_NAME_SIZE
+                .0
+                .min((CONTROL_AREA_X + CONTROL_AREA_W as i32 - x).max(0) as u32),
+            height: ACTION_NAME_SIZE.1,
+            color: 0,
+        });
+        commands.push(RenderCommand::DrawText {
+            text: text.to_string(),
+            x: *x,
+            y: *y,
+            color_index: *color_index,
+            font: FontSize::Small,
+            clip: None,
+        });
+    }
+    commands
+}
+
+/// Size in pixels of the longest action name: five letters of the small font.
+const ACTION_NAME_SIZE: (u32, u32) = (30, 6);
+
 /// Maps a control-area placeholder label to the action it represents.
 ///
 /// `control_area.json` keeps the DOS-era placeholders `-ctrl-` and `-alt-` on
 /// the SHIFT and ALT rows; the Java reference overwrites them at runtime from
-/// `keysControlText` (for the default knife weapon: SHIFT = jump, ALT = knife).
+/// `keysControlText` (without a weapon: SHIFT = jump, ALT = nothing);
+/// [`control_action_commands`] writes the names for the current weapon.
 /// Other labels pass through unchanged.
 fn control_action_label(raw: &str) -> &str {
     match raw {
         "-ctrl-" => "jump",
-        "-alt-" => "knife",
+        "-alt-" => "",
         other => other,
     }
 }
