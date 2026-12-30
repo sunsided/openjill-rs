@@ -171,6 +171,11 @@ pub trait ObjectEntity: Send {
         false
     }
 
+    /// Returns `true` for the firebird form of the player.
+    fn is_firebird(&self) -> bool {
+        false
+    }
+
     /// Returns `true` when the player's weapons can hurt this object; they pass
     /// through everything else.
     ///

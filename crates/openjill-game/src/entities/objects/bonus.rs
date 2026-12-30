@@ -18,6 +18,7 @@ use openjill_core::{
 };
 use openjill_data::jn::JnObject;
 
+use super::{firebird_player::FIREBIRD_PLAYER_TYPE, player::PLAYER_TYPE};
 use crate::asset_cache::AssetCache;
 
 /// SHA tileset index for all bonus sprites (matches `BonusManager` config `"14,*"`).
@@ -94,6 +95,26 @@ impl ObjectEntity for BonusEntity {
     /// removal.
     fn on_touch(&mut self, _state: &RuntimeState, dispatcher: &mut MessageDispatcher) {
         if self.removed {
+            return;
+        }
+        // Player forms are no items.  Like in Java the bonus stays, so the
+        // player can change again; touching it in the same form does nothing.
+        let form = match self.item {
+            InventoryObject::Jill => Some(PLAYER_TYPE),
+            InventoryObject::Firebird => Some(FIREBIRD_PLAYER_TYPE),
+            _ => None,
+        };
+        if let Some(object_type) = form {
+            dispatcher.send(
+                MessageType::CreateObject,
+                MessagePayload::SpawnAt {
+                    object_type,
+                    x: self.x,
+                    y: self.y,
+                    xd: 0,
+                    yd: 0,
+                },
+            );
             return;
         }
         dispatcher.send(

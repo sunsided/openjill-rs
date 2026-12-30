@@ -32,7 +32,13 @@ use openjill_data::jn::{JnFile, JnObject, JnReadError};
 
 use crate::asset_cache::AssetCache;
 use crate::entities::objects::blade::BLADE_TYPE;
-use crate::entities::objects::{BeesEntity, BladeEntity, BulletEntity, ScatterParticleEntity};
+use crate::entities::objects::firebird_player::{FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE};
+use crate::entities::objects::firebird_weapon::FIREBIRD_WEAPON_TYPE;
+use crate::entities::objects::player::PLAYER_TYPE;
+use crate::entities::objects::{
+    BeesEntity, BladeEntity, BulletEntity, FirebirdPlayerEntity, FirebirdWeaponEntity,
+    PlayerEntity, ScatterParticleEntity,
+};
 use crate::entities::{make_background_entity, make_object_entity};
 use crate::screens::push_typed;
 use crate::status_bar::{GAME_AREA_CLIP, message_bar_commands};
@@ -461,6 +467,9 @@ impl MessageHandler for SoundHandler {
         }
     }
 }
+
+/// Width and height of Jill in pixels, as authored in every level.
+const JILL_SIZE: (u16, u16) = (16, 32);
 
 /// Shared queue of `(cell_x, cell_y, map_code)` background changes dispatched
 /// during one tick.
@@ -1117,6 +1126,8 @@ impl LevelScreen {
     /// - `36` ([`BulletEntity`]): player-fired projectile.
     /// - `46` ([`BeesEntity`]): bee swarm spawned by a hive.
     /// - `50` ([`BladeEntity`]): blade thrown by the player.
+    /// - `0` and `56`: change the player's form instead of adding an object.
+    /// - `62` ([`FirebirdWeaponEntity`]): shot of the firebird.
     fn spawn_objects(&mut self) {
         let spawns: Vec<(u8, i32, i32, i32, i32)> = {
             let mut queue = self
@@ -1129,6 +1140,15 @@ impl LevelScreen {
             let entity: Box<dyn ObjectEntity> = match object_type {
                 46 => Box::new(BeesEntity::spawn_at(x, y)),
                 BLADE_TYPE => Box::new(BladeEntity::thrown(x, y, xd, &self.dma)),
+                PLAYER_TYPE | FIREBIRD_PLAYER_TYPE => {
+                    self.change_player(object_type == FIREBIRD_PLAYER_TYPE);
+                    continue;
+                }
+                FIREBIRD_WEAPON_TYPE => {
+                    let mut item = JnObject::spawned(object_type, x as u16, y as u16, 16, 16);
+                    item.set_speed(xd as i16, yd as i16);
+                    Box::new(FirebirdWeaponEntity::from_record(&item))
+                }
                 t if t == crate::entities::objects::scatter_particle::SCATTER_PARTICLE_TYPE => {
                     Box::new(ScatterParticleEntity::with_velocity(x, y, xd, yd))
                 }
@@ -1142,6 +1162,53 @@ impl LevelScreen {
                 )),
             };
             self.objects.push(entity);
+        }
+    }
+
+    /// Turns the player into the firebird or back into Jill, with the feet at the
+    /// same height.  Does nothing when the player has that form already.
+    ///
+    /// Mirrors `BonusManager.replacePlayer` in Java.
+    fn change_player(&mut self, firebird: bool) {
+        let Some(player) = self.objects.iter_mut().find(|obj| obj.is_player()) else {
+            return;
+        };
+        if player.is_firebird() == firebird || player.is_dead() {
+            return;
+        }
+        let old = player.bounding_box();
+        let (kind, w, h) = if firebird {
+            (FIREBIRD_PLAYER_TYPE, FIREBIRD_SIZE, FIREBIRD_SIZE)
+        } else {
+            (PLAYER_TYPE, JILL_SIZE.0, JILL_SIZE.1)
+        };
+        let y = (old.y + old.h - i32::from(h)).max(0);
+        let item = JnObject::spawned(kind, old.x as u16, y as u16, w, h);
+        *player = if firebird {
+            Box::new(FirebirdPlayerEntity::from_record(&item))
+        } else {
+            Box::new(PlayerEntity::from_record(&item))
+        };
+        crate::entities::objects::scatter_particle::spawn_burst_at(
+            old.x + old.w / 2,
+            old.y + old.h / 2,
+            &mut self.entity_dispatcher,
+        );
+    }
+
+    /// Lets a firebird that took a deadly hit die as Jill
+    /// (Java `FirebirdPlayerManager.killPlayer`).
+    fn revert_dying_firebird(&mut self) {
+        let death = self
+            .objects
+            .iter_mut()
+            .find(|obj| obj.is_firebird())
+            .and_then(|obj| obj.take_player_kill());
+        if let Some(kind) = death {
+            self.change_player(false);
+            if let Some(player) = self.objects.iter_mut().find(|obj| obj.is_player()) {
+                player.on_kill(1, kind);
+            }
         }
     }
 
@@ -1875,6 +1942,7 @@ impl ScreenHandler for LevelScreen {
                     .filter(|obj| obj.object_type() == BLADE_TYPE)
                     .count();
             }
+            self.revert_dying_firebird();
             self.update_objects(world_input, state);
             self.apply_platform_moves();
             self.dispatch_player_touches(state);
@@ -4444,5 +4512,32 @@ mod tests {
             screen.dispatch_projectile_hits();
             assert_eq!(screen.objects[0].is_dead(), dies, "type {kind}");
         }
+    }
+
+    /// Unit under test: `LevelScreen::change_player` through bonus objects, and
+    /// `LevelScreen::revert_dying_firebird`.
+    ///
+    /// Preconditions: the player stands on a firebird bonus (counter 5).
+    ///
+    /// Invariants asserted: the player becomes the firebird and stays it, no
+    /// item is added, and the bonus remains; a deadly hit turns the bird into a
+    /// dying Jill.
+    #[test]
+    fn firebird_bonus_changes_the_player_until_death() {
+        let bytes = jn_bytes_with_typed_objects(&[(0, 0, 96, 96), (28, 5, 96, 96)]);
+        let (mut screen, _) = screen_with_dispatcher(bytes, 1);
+        let mut state = RuntimeState::new();
+        for _ in 0..3 {
+            screen.tick(&ActiveInput::new(), &mut state);
+        }
+        assert!(screen.objects[0].is_firebird());
+        assert_eq!(state.inventory, RuntimeState::new().inventory);
+        assert!(!screen.objects[1].should_remove());
+
+        screen.objects[0].on_kill(1, openjill_core::DeathKind::Water);
+        assert!(screen.player_is_dying());
+        screen.revert_dying_firebird();
+        assert!(!screen.objects[0].is_firebird());
+        assert!(screen.player_is_dying());
     }
 }

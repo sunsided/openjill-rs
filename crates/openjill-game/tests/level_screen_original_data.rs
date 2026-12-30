@@ -303,7 +303,7 @@ impl Playtest {
         let player = jn
             .objects()
             .iter()
-            .position(|obj| obj.object_type() == 0)
+            .position(|obj| [0, 56].contains(&obj.object_type()))
             .expect("level has a player");
         let player = jn.object_mut(player).expect("player index is valid");
         let bottom = target.y() + target.height().max(16);

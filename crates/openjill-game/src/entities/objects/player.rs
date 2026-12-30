@@ -24,7 +24,7 @@ use openjill_core::{
 ///
 /// Mirrors `PlayerStandConst.FIRE_COOLDOWN` from the Java reference: the
 /// player can fire once every 8 ticks at the standard rate.
-const FIRE_COOLDOWN_TICKS: i32 = 8;
+pub(crate) const FIRE_COOLDOWN_TICKS: i32 = 8;
 
 /// Horizontal speed of a player-fired bullet in pixels per tick.
 ///
@@ -42,6 +42,9 @@ use crate::asset_cache::AssetCache;
 // ---------------------------------------------------------------------------
 // Movement constants (mirrored from the Java `Player*Const` interfaces)
 // ---------------------------------------------------------------------------
+
+/// JN object type of the player.
+pub const PLAYER_TYPE: u8 = 0;
 
 /// SHA tileset index that owns every player frame.
 ///
@@ -303,10 +306,14 @@ pub struct PlayerEntity {
 impl PlayerEntity {
     /// Builds a player entity from a JN object record.
     ///
-    /// `cache` is accepted to align with the factory signature; future child
-    /// issues will use it to seed the SHA tileset reference for bound-box
-    /// derivation from the actual begin-state sprite dimensions.
+    /// The signature matches the other object constructors; the player needs
+    /// nothing from the cache.
     pub fn new(item: &JnObject, _cache: &AssetCache) -> Self {
+        Self::from_record(item)
+    }
+
+    /// Builds a player entity from a JN object record.
+    pub fn from_record(item: &JnObject) -> Self {
         let w = i32::from(item.width()).max(BLOCK_SIZE_I);
         let h = i32::from(item.height()).max(BLOCK_SIZE_I);
         let state = PlayerStateKind::from_state_code(item.state());
