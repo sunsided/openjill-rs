@@ -550,6 +550,9 @@ pub struct LevelScreen {
     viewport_x: i32,
     /// Viewport Y offset in pixels following OpenJill sign convention.
     viewport_y: i32,
+    /// Pixels by which looking down has moved the view below the player's
+    /// normal position; contained in [`Self::viewport_y`].
+    look_shift: i32,
     /// Pending transition request received from the dispatcher.
     pending: Option<PendingRequest>,
     /// Remaining ticks before applying the pending transition.
@@ -793,6 +796,7 @@ impl LevelScreen {
             level_number,
             viewport_x,
             viewport_y,
+            look_shift: 0,
             pending: None,
             message_ticks: 0,
             message_key_released: false,
@@ -1342,8 +1346,8 @@ impl LevelScreen {
         commands
     }
 
-    /// Snaps the viewport so the player remains inside the 96 px horizontal
-    /// and 48 px vertical update border, clamped to the map bounds.
+    /// Snaps the viewport so the player remains inside [`DEAD_ZONE_X`] and
+    /// [`DEAD_ZONE_Y`], clamped to the map bounds.
     ///
     /// Delegates to [`compute_viewport_scroll`] for the per-axis snap +
     /// clamp arithmetic; this method only locates the player bounding box and
@@ -1355,9 +1359,24 @@ impl LevelScreen {
         let Some(player_bbox) = self.player_bounding_box() else {
             return;
         };
-        let (vx, vy) = compute_viewport_scroll(player_bbox, self.viewport_x, self.viewport_y);
+        // Standing and looking down moves the view down, up to three rows;
+        // looking up moves it back.
+        let player = self.objects.iter().find(|obj| obj.is_player());
+        let look = player
+            .and_then(|obj| obj.snapshot())
+            .filter(|jill| jill.object_type() == PLAYER_OBJECT_TYPE && jill.state() == 0)
+            .map_or(0, |jill| jill.y_speed());
+        let centered_y = self.viewport_y + self.look_shift;
+        if look >= 2 {
+            self.look_shift = (self.look_shift + 1).min(LOOK_SHIFT_MAX);
+        } else if look <= -2 {
+            self.look_shift = (self.look_shift - 1).max(0);
+        }
+        let (vx, vy) = compute_viewport_scroll(player_bbox, self.viewport_x, centered_y);
+        let lowest = GAME_AREA_H as i32 - BACKGROUND_GRID_HEIGHT as i32 * BLOCK_SIZE_I;
         self.viewport_x = vx;
-        self.viewport_y = vy;
+        self.viewport_y = (vy - self.look_shift).max(lowest);
+        self.look_shift = vy - self.viewport_y;
     }
 
     /// Iterates visible background cells, applies per-cell callbacks, and
@@ -2403,15 +2422,44 @@ fn translate_object_command(cmd: RenderCommand, viewport_x: i32, viewport_y: i32
             x: GAME_AREA_X + x + viewport_x,
             y: GAME_AREA_Y + y + viewport_y,
             opaque,
-            clip: clip.or(Some(GAME_AREA_CLIP)),
+            clip: Some(clip.map_or(GAME_AREA_CLIP, |clip| {
+                // The entity's own clip is in world pixels too.
+                let left = (GAME_AREA_X + clip.x + viewport_x).max(GAME_AREA_CLIP.x);
+                let top = (GAME_AREA_Y + clip.y + viewport_y).max(GAME_AREA_CLIP.y);
+                let right = (GAME_AREA_X + clip.x + viewport_x + clip.width as i32)
+                    .min(GAME_AREA_CLIP.x + GAME_AREA_CLIP.width as i32);
+                let bottom = (GAME_AREA_Y + clip.y + viewport_y + clip.height as i32)
+                    .min(GAME_AREA_CLIP.y + GAME_AREA_CLIP.height as i32);
+                openjill_core::ClipRect {
+                    x: left,
+                    y: top,
+                    width: (right - left).max(0) as u32,
+                    height: (bottom - top).max(0) as u32,
+                }
+            })),
         },
         other => other,
     }
 }
 
-/// Returns the per-tick viewport offset that keeps `player_bbox` inside the
-/// 96 px horizontal and 48 px vertical update border, clamped to the map's
-/// scrollable range.
+/// Horizontal range of the player's left edge in the game area that does not
+/// scroll the view.
+///
+/// REVERSE-ENGINEERED: `gameArea.border` in `status_bar_vga.json`: 88 from the
+/// left and `232 - 96` from the right.
+const DEAD_ZONE_X: [i32; 2] = [88, 136];
+
+/// Vertical counterpart of [`DEAD_ZONE_X`]: 32 from the top and `160 - 80`.
+const DEAD_ZONE_Y: [i32; 2] = [32, 80];
+
+/// Largest distance in pixels that looking down moves the view.
+///
+/// REVERSE-ENGINEERED: `BORDER_SCREEN_PLAYER_Y` in
+/// `AbstractExecutingStdPlayerLevel`, three blocks.
+const LOOK_SHIFT_MAX: i32 = 3 * BLOCK_SIZE_I;
+
+/// Returns the per-tick viewport offset that keeps `player_bbox` inside
+/// [`DEAD_ZONE_X`] and [`DEAD_ZONE_Y`], clamped to the map's scrollable range.
 ///
 /// Mirrors the `AbstractExecutingStdPlayerLevel` scroll rule from the Java
 /// reference: when the player's bounding box leaves the inner border the
@@ -2431,28 +2479,32 @@ fn compute_viewport_scroll(player_bbox: Rect, viewport_x: i32, viewport_y: i32) 
     let map_h_px = BACKGROUND_GRID_HEIGHT as i32 * BLOCK_SIZE_I;
     let max_wx = (map_w_px - GAME_AREA_W as i32).max(0);
     let max_wy = (map_h_px - GAME_AREA_H as i32).max(0);
-    let x_border = X_UPDATE_BORDER as i32;
-    let y_border = Y_UPDATE_BORDER as i32;
-
     let mut wx = -viewport_x;
     let mut wy = -viewport_y;
 
-    if player_bbox.x < wx + x_border {
-        wx = player_bbox.x - x_border;
-    } else if player_bbox.x + player_bbox.w > wx + GAME_AREA_W as i32 - x_border {
-        wx = player_bbox.x + player_bbox.w - GAME_AREA_W as i32 + x_border;
-    }
-    if player_bbox.y < wy + y_border {
-        wy = player_bbox.y - y_border;
-    } else if player_bbox.y + player_bbox.h > wy + GAME_AREA_H as i32 - y_border {
-        wy = player_bbox.y + player_bbox.h - GAME_AREA_H as i32 + y_border;
-    }
+    // Only the top left corner of the player counts.
+    wx = wx.clamp(
+        player_bbox.x - DEAD_ZONE_X[1],
+        player_bbox.x - DEAD_ZONE_X[0],
+    );
+    wy = wy.clamp(
+        player_bbox.y - DEAD_ZONE_Y[1],
+        player_bbox.y - DEAD_ZONE_Y[0],
+    );
 
     wx = wx.clamp(0, max_wx);
     wy = wy.clamp(0, max_wy);
 
     (-wx, -wy)
 }
+
+/// Distance of the player from the left edge of the game area at the start.
+///
+/// REVERSE-ENGINEERED: `gameArea.levelStart` in `status_bar_vga.json`.
+const START_X: i32 = 120;
+
+/// Distance of the player from the top edge of the game area at the start.
+const START_Y: i32 = 72;
 
 /// Locates the checkpoint object for `level_number` in `jn` and returns the
 /// viewport offset that places that object near the center of the game area.
@@ -2466,9 +2518,7 @@ fn checkpoint_viewport(jn: &JnFile, level_number: i32) -> (i32, i32) {
     if let Some(object) = find_checkpoint(jn, level_number) {
         let world_x = object.x() as i32;
         let world_y = object.y() as i32;
-        let center_x = openjill_core::layout::GAME_AREA_W as i32 / 2;
-        let center_y = openjill_core::layout::GAME_AREA_H as i32 / 2;
-        return (center_x - world_x, center_y - world_y);
+        return (START_X - world_x, START_Y - world_y);
     }
     (0, 0)
 }
@@ -2838,7 +2888,7 @@ mod tests {
     };
     use openjill_core::layout::{
         GAME_AREA_H, GAME_AREA_W, INVENTORY_AREA_X, INVENTORY_AREA_Y, LEVEL_MESSAGE_TICKS,
-        MESSAGE_BAR_Y, X_UPDATE_BORDER, Y_UPDATE_BORDER,
+        MESSAGE_BAR_Y,
     };
     use openjill_core::runtime::{InventoryObject, RuntimeState};
     use openjill_core::{
@@ -3163,26 +3213,19 @@ mod tests {
     }
 
     /// Unit under test: a checkpoint object whose counter matches the level
-    /// number seeds the viewport offset to center the checkpoint within the
-    /// game area, matching the Java reference's `centerScreen`.
+    /// number seeds the viewport offset, matching the Java reference's
+    /// `initCenterScreen`.
     ///
     /// Preconditions: JN file holds a single object with `counter = 3`,
-    /// `(x, y) = (256, 128)`; the screen is constructed for level 3.  The
-    /// game area is `GAME_AREA_W = 232` by `GAME_AREA_H = 160` pixels.
+    /// `(x, y) = (256, 128)`; the screen is constructed for level 3.
     ///
-    /// Invariants asserted: the viewport offset is
-    /// `(GAME_AREA_W/2 - 256, GAME_AREA_H/2 - 128) = (-140, -48)`, which
-    /// places the checkpoint at the center of the game area
-    /// (`(116, 80)` in game-area-relative pixels).
+    /// Invariants asserted: the viewport offset puts the checkpoint at
+    /// `(120, 72)` in game-area-relative pixels.
     #[test]
     fn checkpoint_seeds_viewport_for_matching_counter() {
         let bytes = jn_bytes_with_objects(&[(3, 256, 128)]);
         let (screen, _dispatcher) = screen_with_dispatcher(bytes, 3);
-        let (vx, vy) = screen.viewport();
-        let center_x = openjill_core::layout::GAME_AREA_W as i32 / 2;
-        let center_y = openjill_core::layout::GAME_AREA_H as i32 / 2;
-        assert_eq!(vx, center_x - 256);
-        assert_eq!(vy, center_y - 128);
+        assert_eq!(screen.viewport(), (120 - 256, 72 - 128));
     }
 
     /// Unit under test: an absent checkpoint falls back to viewport `(0, 0)`.
@@ -3968,11 +4011,10 @@ mod tests {
         }
     }
 
-    /// Unit under test: `translate_object_command` preserves an explicit
-    /// clip rectangle supplied by the entity instead of overriding it with
-    /// the shared game-area clip.
+    /// Unit under test: `translate_object_command` moves a clip rectangle
+    /// supplied by the entity to the screen and cuts it at the game area.
     #[test]
-    fn translate_object_command_preserves_explicit_clip() {
+    fn translate_object_command_moves_explicit_clip() {
         let explicit = openjill_core::ClipRect {
             x: 100,
             y: 50,
@@ -3987,11 +4029,17 @@ mod tests {
             opaque: false,
             clip: Some(explicit),
         };
-        let translated = super::translate_object_command(cmd, 0, 0);
+        let translated = super::translate_object_command(cmd, -120, 0);
         let RenderCommand::Blit { clip, .. } = translated else {
             panic!("expected Blit");
         };
-        assert_eq!(clip, Some(explicit));
+        let expected = openjill_core::ClipRect {
+            x: 80,
+            y: 66,
+            width: 30,
+            height: 32,
+        };
+        assert_eq!(clip, Some(expected));
     }
 
     /// Unit under test: `tick_backgrounds` derives screen pixel positions
@@ -4089,7 +4137,7 @@ mod tests {
     }
 
     /// Unit under test: [`compute_viewport_scroll`] when the player bounding
-    /// box sits comfortably inside the 96/48 px inner border.
+    /// box sits inside the dead zone.
     ///
     /// Preconditions: viewport starts at `(0, 0)` (world top-left = 0);
     /// player bounding box at `(120, 80, 16, 16)` is well inside the border.
@@ -4107,19 +4155,16 @@ mod tests {
     /// edge crosses the right inner border.
     ///
     /// Preconditions: viewport at `(0, 0)`; player at
-    /// `(GAME_AREA_W - X_UPDATE_BORDER, 80, 16, 16)`, so
-    /// `player.x + player.w` exceeds the right border by 16.
+    /// `(DEAD_ZONE_X[1] + 16, 80, 16, 16)`.
     ///
     /// Invariants asserted: the viewport scrolls right exactly enough to put
     /// the player at the border (`world_left == 16`), matching the Java
     /// reference's snap-to-border rule.
     #[test]
     fn viewport_scrolls_right_when_player_passes_right_border() {
-        let player_x = GAME_AREA_W as i32 - X_UPDATE_BORDER as i32; // 232 - 96 = 136
+        let player_x = super::DEAD_ZONE_X[1] + 16;
         let player = Rect::new(player_x, 80, 16, 16);
         let (vx, _vy) = compute_viewport_scroll(player, 0, 0);
-        // `player.x + player.w = 152`; right border at `0 + 232 - 96 = 136`;
-        // overshoot of 16 advances world_left to 16.
         assert_eq!(world_left(vx), 16);
     }
 
@@ -4175,19 +4220,46 @@ mod tests {
     }
 
     /// Unit under test: vertical scroll when the player crosses the bottom
-    /// 48 px inner border.
+    /// inner border.
     ///
     /// Preconditions: viewport at `(0, 0)`; player at
-    /// `(100, GAME_AREA_H - Y_UPDATE_BORDER, 16, 16)`, overshooting the
-    /// bottom border by 16 px.
+    /// `(100, DEAD_ZONE_Y[1] + 16, 16, 16)`.
     ///
     /// Invariants asserted: world_top scrolls down to exactly 16.
     #[test]
     fn viewport_scrolls_down_when_player_passes_bottom_border() {
-        let player_y = GAME_AREA_H as i32 - Y_UPDATE_BORDER as i32; // 160 - 48 = 112
+        let player_y = super::DEAD_ZONE_Y[1] + 16;
         let player = Rect::new(100, player_y, 16, 16);
         let (_vx, vy) = compute_viewport_scroll(player, 0, 0);
         assert_eq!(-vy, 16);
+    }
+
+    /// Unit under test: looking up and down moves the view.
+    ///
+    /// Preconditions: the player squats (`y_speed` 3), then looks up (-3).
+    /// The update pass does not run, so the speed stays as given.
+    ///
+    /// Invariants asserted: the view sinks one pixel a tick to at most three
+    /// rows, stays there without a key, and comes back when looking up.
+    #[test]
+    fn looking_down_moves_the_view() {
+        let (mut screen, _dispatcher) = screen_with_dispatcher(jn_bytes_with_objects(&[]), 1);
+        let mut look = |y_speed: i16, ticks: i32| {
+            let mut item = openjill_data::jn::JnObject::spawned(0, 200, 200, 16, 32);
+            item.set_speed(0, y_speed);
+            screen.objects = vec![Box::new(
+                crate::entities::objects::PlayerEntity::from_record(&item),
+            )];
+            for _ in 0..ticks {
+                screen.update_viewport();
+            }
+            screen.viewport().1
+        };
+        let base = look(0, 1);
+        assert_eq!(look(3, 10), base - 10);
+        assert_eq!(look(3, 100), base - 48);
+        assert_eq!(look(0, 5), base - 48);
+        assert_eq!(look(-3, 60), base);
     }
 
     /// Test helper: returns the first `DrawText` command whose `(x, y)`

@@ -4,16 +4,11 @@
 //! reference (`background_manager_mapping.properties` maps the DMA names
 //! `LAVA1`-`LAVA5` to this class).  Cells render their DMA-defined tile and,
 //! when the player overlaps the cell, arm the player's die state with
-//! [`DeathKind::OtherBackground`] via [`ObjectEntity::on_kill`].  The player's
+//! [`DeathKind::Water`] via [`ObjectEntity::on_kill`].  The player's
 //! `Die` sub-state then dispatches `MessageType::DieRestartLevel` after the
 //! die animation runs to completion (see `STATECOUNT_MAX_TO_RESTART_GAME` in
 //! `entities::objects::player`), so the level transition overlay waits for
 //! the death animation instead of starting on the touch frame.
-//!
-//! The Java reference uses a separate `Die*Const` sub-state for lava (visually
-//! identical to the generic "other background" die animation), so the Rust
-//! port routes the kill through [`DeathKind::OtherBackground`] to match the
-//! die-frame selection in [`crate::entities::objects::player::PlayerEntity`].
 
 use openjill_core::{BackgroundEntity, DeathKind, MessageDispatcher, ObjectEntity, RenderCommand};
 
@@ -52,7 +47,7 @@ impl BackgroundEntity for KillLavaBackground {
     fn update(&mut self, _cell_x: i32, _cell_y: i32, _dispatcher: &mut MessageDispatcher) {}
 
     /// Kills the player on contact: marks the player object with
-    /// [`DeathKind::OtherBackground`] so its die animation picks the matching
+    /// [`DeathKind::Water`] so its die animation picks the matching
     /// sub-state.  The actual `DieRestartLevel` dispatch is left to the
     /// player's `Die` sub-state, which fires it once the die animation has
     /// completed; sending it here as well would start the level transition
@@ -65,7 +60,7 @@ impl BackgroundEntity for KillLavaBackground {
         if !player.is_dead() {
             burn(player.bounding_box(), dispatcher);
         }
-        player.on_kill(1, DeathKind::OtherBackground);
+        player.on_kill(1, DeathKind::Water);
     }
 
     /// Inherits the DMA-derived passthrough flag from the inner handler.

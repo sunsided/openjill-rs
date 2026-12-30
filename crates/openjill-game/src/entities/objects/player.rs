@@ -16,8 +16,9 @@
 
 use openjill_core::layout::{BLOCK_SIZE_I, ZAPHOLD_AFTER_TOUCH};
 use openjill_core::{
-    ActiveInput, BackgroundGrid, DeathKind, InputCommand, InventoryObject, MessageDispatcher,
-    MessagePayload, MessageType, ObjectEntity, Rect, RenderCommand, RuntimeState, SoundEvent,
+    ActiveInput, BACKGROUND_GRID_HEIGHT, BackgroundGrid, ClipRect, DeathKind, InputCommand,
+    InventoryObject, MessageDispatcher, MessagePayload, MessageType, ObjectEntity, Rect,
+    RenderCommand, RuntimeState, SoundEvent,
 };
 
 /// Ticks between successive player shots.
@@ -36,7 +37,11 @@ const BULLET_SPEED_PX: i32 = 8;
 const KNIFE_SPAWN_Y_OFFSET: i32 = 2;
 use openjill_data::jn::JnObject;
 
-use super::{blade, enemy_shared::stops_fall};
+use super::{
+    blade,
+    enemy_shared::{EnemyRng, stops_fall},
+    scatter_particle,
+};
 use crate::asset_cache::AssetCache;
 
 // ---------------------------------------------------------------------------
@@ -116,10 +121,6 @@ const DIE_START_YD: i32 = -12;
 /// `DieRestartLevel` (`PlayerDie0Const.STATECOUNT_MAX_TO_RESTART_GAME = 20`).
 const STATECOUNT_MAX_TO_RESTART_GAME: i32 = 20;
 
-/// Number of colored bullets emitted by the die burst
-/// (`PlayerDie0Const.NB_COLORED_BULLET = 10`).
-const NB_COLORED_BULLET: i32 = 10;
-
 // ---------------------------------------------------------------------------
 // Sprite tile indices (all in tileset 8)
 // ---------------------------------------------------------------------------
@@ -189,6 +190,78 @@ const DIE_FRAME_COUNT: i32 = 6;
 /// State count step before the die animation advances to the next frame
 /// (`PlayerDie0Const.STATECOUNT_STEP_TO_CHANGE_PICTURE = 4`).
 const DIE_STATECOUNT_STEP: i32 = 4;
+
+/// Sprite tile of Jill looking up.
+///
+/// REVERSE-ENGINEERED: `PlayerBeginConst.TILE_HEAD_UP_INDEX`.
+const TILE_LOOK_UP: u16 = 19;
+/// Sprite tile of Jill looking down.
+///
+/// REVERSE-ENGINEERED: `PlayerBeginConst.TILE_HEAD_DOWN_INDEX`.
+const TILE_LOOK_DOWN: u16 = 18;
+/// Sprite tile of Jill squatting.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.TILE_DOWN_INDEX`.
+const TILE_SQUAT: u16 = 61;
+/// Sprite tile of Jill waiting with her arms crossed.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.TILE_ARM_INDEX`.
+const TILE_WAIT: u16 = 17;
+/// Sprite tiles of a fall while moving left and right.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.TILE_{LEFT,RIGHT}_HIT_FLOOR_INDEX0`.
+const TILE_FALL_LEFT_RIGHT: [u16; 2] = [36, 44];
+/// Sprite tiles of the landing, one per tick.
+///
+/// REVERSE-ENGINEERED: `PlayerManager.initJumpingToStandPicture`.
+const TILE_LANDING: [u16; 5] = [60, 61, 61, 60, 60];
+/// Tileset, first tile and height of the dust under landing frames 1 to 3.
+///
+/// REVERSE-ENGINEERED: `PlayerPieceOfLandConst`; the height is the tile's.
+const DUST: (u8, u16, i32) = (14, 39, 6);
+/// `state_count` of the first landing frame.  Java counts the landing in the
+/// top end of the 16-bit counter, so a save game keeps it.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.HIT_FLOOR_ANIMATION_STATECOUNT` + 1.
+const LANDING_START: i32 = 65530;
+/// `y_speed` that marks looking up, looking down and squatting while standing.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.Y_SPEED_{HEAD_UP,HEAD_DOWN,SQUAT_DOWN}`.
+const LOOK_SPEEDS: [i32; 3] = [-3, 1, 3];
+/// Idle ticks after which Jill faces the player, crosses her arms, talks,
+/// plays the idle animation, and starts over.
+///
+/// REVERSE-ENGINEERED: `PlayerStandConst.STATECOUNT_*`.
+const IDLE_TICKS: [i32; 5] = [19, 154, 254, 272, 301];
+/// What the message bar says when the player idles.
+///
+/// REVERSE-ENGINEERED: `PlayerWaitConst.WAIT_MESSAGES`.
+const IDLE_MESSAGES: [&str; 4] = [
+    "Have you seen Jill anywhere?",
+    "Look, an airplane!",
+    "Hey, your shoes are untied.",
+    "Are you just gonna sit there?",
+];
+/// Ticks in which Jill rises out of the ground at the start of a level, and
+/// the ticks at which she stops looking up and starts looking down.
+///
+/// REVERSE-ENGINEERED: `PlayerBeginConst.PICTURE_HEAD_*_STATECOUNT`.
+const BEGIN_TICKS: [i32; 3] = [15, 24, 33];
+/// First sprite tile of the death in water or lava.
+///
+/// REVERSE-ENGINEERED: `PlayerDie1Const.TILE_INDEX`.
+const TILE_DIE_WATER_BASE: u16 = 64;
+/// Sprite tiles of the death on spikes: in the air, twice twitching on the
+/// ground, at rest.
+///
+/// REVERSE-ENGINEERED: `PlayerDie2Const.TILE0` to `TILE3`.
+const TILE_DIE_OTHER: [u16; 4] = [66, 72, 73, 74];
+/// Start speed, last speed in the air, and ticks on the ground until rest for
+/// the death on spikes.
+///
+/// REVERSE-ENGINEERED: `PlayerDie2Const.{START_YD,YD_MAX_TO_CHANGE,
+/// STATECOUNT_MAX_TO_FIRST_ANIMATION}`.
+const DIE_OTHER: [i32; 3] = [-10, 13, 15];
 
 // ---------------------------------------------------------------------------
 // Player state machine
@@ -294,6 +367,10 @@ pub struct PlayerEntity {
     fire_cooldown: i32,
     /// Carried high-jump items, synced each tick from the inventory.
     high_jumps: i32,
+    /// Picks the idle message.
+    rng: EnemyRng,
+    /// Index into [`IDLE_MESSAGES`] of the message shown last.
+    idle_message: usize,
     /// The JN object record this entity was built from.
     ///
     /// Cloned at construction and re-emitted (with the live fields overwritten)
@@ -351,6 +428,8 @@ impl PlayerEntity {
             fell_out: false,
             fire_cooldown: 0,
             high_jumps: 0,
+            rng: EnemyRng::new(u32::from(item.x()) ^ u32::from(item.y())),
+            idle_message: 0,
             origin: item.clone(),
         }
     }
@@ -480,6 +559,7 @@ impl ObjectEntity for PlayerEntity {
         match self.state {
             PlayerStateKind::Stand | PlayerStateKind::Still => {
                 self.tick_stand(input, backgrounds);
+                self.tick_idle(dispatcher);
             }
             PlayerStateKind::Jumping => {
                 self.tick_jumping(input, backgrounds);
@@ -495,9 +575,9 @@ impl ObjectEntity for PlayerEntity {
             }
         }
 
-        // A fresh transition into Jumping (a ground jump from Stand/Still or a
-        // jump off a vine) plays the jump cue exactly once.
-        if !was_jumping && matches!(self.state, PlayerStateKind::Jumping) {
+        // A ground jump or a jump off a vine plays the jump cue exactly once;
+        // walking off a ledge is no jump and starts without upward speed.
+        if !was_jumping && matches!(self.state, PlayerStateKind::Jumping) && self.y_speed < 0 {
             dispatcher.send(
                 MessageType::PlaySound,
                 MessagePayload::Sound(SoundEvent::PlayerJump),
@@ -521,14 +601,40 @@ impl ObjectEntity for PlayerEntity {
     /// the per-state frame range.
     fn draw(&self) -> Option<RenderCommand> {
         let tile = self.current_tile()?;
+        // At the start of a level Jill rises out of the ground.
+        let sunk = match self.state {
+            PlayerStateKind::Begin => (self.h - self.state_count).max(0),
+            _ => 0,
+        };
         Some(RenderCommand::Blit {
             tileset: TILESET_INDEX,
             tile,
             x: self.x,
-            y: self.y,
+            y: self.y + sunk,
             opaque: false,
-            clip: None,
+            clip: (sunk > 0).then_some(ClipRect {
+                x: self.x,
+                y: self.y,
+                width: self.w as u32,
+                height: self.h as u32,
+            }),
         })
+    }
+
+    /// Adds the dust under the landing player.
+    fn draw_multi(&self) -> Vec<RenderCommand> {
+        let mut commands: Vec<_> = self.draw().into_iter().collect();
+        if let Some(frame @ 1..=3) = self.landing_frame() {
+            commands.push(RenderCommand::Blit {
+                tileset: DUST.0,
+                tile: DUST.1 + frame as u16 - 1,
+                x: self.x,
+                y: self.y + self.h - DUST.2,
+                opaque: false,
+                clip: None,
+            });
+        }
+        commands
     }
 
     /// Player touch dispatch is handled by the touching object's `on_touch`
@@ -543,7 +649,7 @@ impl ObjectEntity for PlayerEntity {
     /// next [`ObjectEntity::update`] call via `Self::die_pending`.
     fn on_kill(&mut self, _damage: i32, death_kind: DeathKind) {
         // Playtest god mode: ignore every kill source so the player never dies.
-        if self.invincible {
+        if self.invincible || matches!(self.state, PlayerStateKind::Begin) {
             return;
         }
         if matches!(self.state, PlayerStateKind::Die) {
@@ -660,6 +766,13 @@ impl PlayerEntity {
                 self.enter_climb_descending();
                 self.state_count = self.state_count.saturating_add(1);
                 return;
+            } else if input.contains(&InputCommand::Up) {
+                self.y_speed = LOOK_SPEEDS[0];
+                self.state_count = 0;
+            } else if input.contains(&InputCommand::Duck) {
+                let looking = self.y_speed >= LOOK_SPEEDS[1];
+                self.y_speed = LOOK_SPEEDS[1 + usize::from(looking)];
+                self.state_count = 0;
             } else {
                 self.y_speed = 0;
             }
@@ -731,12 +844,10 @@ impl PlayerEntity {
         if land {
             self.state = PlayerStateKind::Stand;
             self.sub_state = 0;
-            self.state_count = 0;
+            self.state_count = LANDING_START;
             self.y_speed = 0;
-            // Drop horizontal influence on landing so the stand-frame
-            // selector does not render a one-tick run sprite when no
-            // direction key is held this tick.
-            self.x_speed = 0;
+            // Keep running when the key is still held.
+            self.run_horizontal_stand(input, backgrounds);
         }
 
         // Horizontal influence is only sampled once the rising animation has
@@ -869,25 +980,54 @@ impl PlayerEntity {
     /// the duration but keeps the animation visual minimal.
     fn tick_begin(&mut self) {
         self.state_count = self.state_count.saturating_add(1);
-        if self.state_count >= 18 {
+        if self.state_count >= BEGIN_TICKS[2] {
             self.state = PlayerStateKind::Stand;
             self.sub_state = 0;
             self.state_count = 0;
         }
     }
 
-    /// Per-tick handler for the `Die` state.
-    ///
-    /// Increments the die counter and dispatches `DieRestartLevel` exactly
-    /// once when the counter reaches [`STATECOUNT_MAX_TO_RESTART_GAME`].  The
-    /// counter advances on every tick (including the dispatching tick) so the
-    /// strict equality guard fires a single message even if `LevelScreen`
-    /// keeps ticking the entity during the 72-tick message-box hold.
+    /// Per-tick handler for `Die`: animates, then restarts the level once.
     fn tick_die(&mut self, dispatcher: &mut MessageDispatcher) {
-        if self.state_count == STATECOUNT_MAX_TO_RESTART_GAME {
+        let mut restart_at = STATECOUNT_MAX_TO_RESTART_GAME;
+        if matches!(self.death_kind, Some(DeathKind::OtherBackground)) {
+            if self.y_speed <= DIE_OTHER[1] {
+                // Java moves once in `msgUpdate` and once more in `msgDraw`.
+                for _ in 0..2 {
+                    self.y += self.y_speed;
+                    self.y_speed += 2;
+                }
+                return;
+            }
+            if self.state_count == 0 {
+                // Lie down on the row below, but not below the map.
+                let map_h = BACKGROUND_GRID_HEIGHT as i32 * BLOCK_SIZE_I;
+                self.y = (self.y.div_euclid(BLOCK_SIZE_I) * BLOCK_SIZE_I + 2 * BLOCK_SIZE_I)
+                    .min(map_h - BLOCK_SIZE_I);
+            }
+            restart_at += 1;
+        }
+        if self.state_count == restart_at {
             dispatcher.send(MessageType::DieRestartLevel, MessagePayload::None);
         }
         self.state_count = self.state_count.saturating_add(1);
+    }
+
+    /// Ends the landing animation and runs the idle clock while standing.
+    fn tick_idle(&mut self, dispatcher: &mut MessageDispatcher) {
+        if self.state_count >= LANDING_START + TILE_LANDING.len() as i32 {
+            self.state_count = 1;
+        } else if self.x_speed == 0 && self.y_speed == 0 {
+            if self.state_count == IDLE_TICKS[2] {
+                self.idle_message = self.rng.range(0, IDLE_MESSAGES.len() as i32) as usize;
+                dispatcher.send(
+                    MessageType::StatusBarText,
+                    MessagePayload::Text(IDLE_MESSAGES[self.idle_message].to_string()),
+                );
+            } else if (IDLE_TICKS[4]..LANDING_START).contains(&self.state_count) {
+                self.state_count = 0;
+            }
+        }
     }
 
     /// Throws the knife in direction `dir`; it leaves the inventory until the
@@ -977,27 +1117,28 @@ impl PlayerEntity {
         self.y += CLIMB_UP_STEPS[CLIMB_SUBSTATE_STOP as usize];
     }
 
-    /// Promotes a pending die request: switches to `Die`, fires the bullet
-    /// burst, seeds the death frame counters, and resets vertical speed to
-    /// the reference's `START_YD`.
+    /// Enters `Die` with the animation of the pending [`DeathKind`] and sends
+    /// the burst of coloured balls.
     fn enter_die_state(&mut self, dispatcher: &mut MessageDispatcher) {
         self.state = PlayerStateKind::Die;
-        self.sub_state = match self.death_kind {
-            Some(DeathKind::Enemy) | None => 0,
-            Some(DeathKind::Water) => 1,
-            Some(DeathKind::OtherBackground) => 2,
-        };
         self.state_count = 0;
-        self.y_speed = DIE_START_YD;
         self.x_speed = 0;
-
-        // Bullet burst: dispatched as `NB_COLORED_BULLET` separate
-        // `CreateObject` messages.  Until child issue 7 lands a structured
-        // payload these carry `MessagePayload::None`; downstream handlers
-        // will switch on the message type alone.
-        for _ in 0..NB_COLORED_BULLET {
-            dispatcher.send(MessageType::CreateObject, MessagePayload::None);
+        self.y_speed = DIE_START_YD;
+        // Top of the background row the feet are in, where the hazard is.
+        let row = (self.y + self.h - 1).div_euclid(BLOCK_SIZE_I) * BLOCK_SIZE_I;
+        match self.death_kind {
+            Some(DeathKind::Enemy) | None => self.sub_state = 0,
+            Some(DeathKind::Water) => {
+                self.sub_state = 1;
+                self.y = row - self.h;
+            }
+            Some(DeathKind::OtherBackground) => {
+                self.sub_state = 2;
+                self.y = row + BLOCK_SIZE_I - self.h;
+                self.y_speed = DIE_OTHER[0];
+            }
         }
+        scatter_particle::spawn_burst_at(self.x, self.y, dispatcher);
     }
 
     /// Updates horizontal movement for the `Stand` state.
@@ -1054,26 +1195,51 @@ impl PlayerEntity {
     /// case so the player simply disappears for the affected frame.
     fn current_tile(&self) -> Option<u16> {
         match self.state {
-            PlayerStateKind::Stand | PlayerStateKind::Still | PlayerStateKind::Begin => {
-                Some(self.tile_for_stand())
-            }
+            PlayerStateKind::Begin => Some(match self.state_count {
+                n if n < BEGIN_TICKS[0] => TILE_LOOK_UP,
+                n if n < BEGIN_TICKS[1] => TILE_STAND_MIDDLE,
+                _ => TILE_LOOK_DOWN,
+            }),
+            PlayerStateKind::Stand | PlayerStateKind::Still => Some(self.tile_for_stand()),
             PlayerStateKind::Jumping => Some(self.tile_for_jumping()),
             PlayerStateKind::Climbing => {
                 let idx = self.sub_state.clamp(0, TILE_CLIMB.len() as i32 - 1) as usize;
                 Some(TILE_CLIMB[idx])
             }
             PlayerStateKind::Die => {
-                let idx =
-                    (self.state_count / DIE_STATECOUNT_STEP).clamp(0, DIE_FRAME_COUNT - 1) as u16;
-                Some(TILE_DIE_BASE + idx)
+                let count = self.state_count;
+                let idx = (count / DIE_STATECOUNT_STEP).clamp(0, DIE_FRAME_COUNT - 1) as u16;
+                Some(match self.death_kind {
+                    Some(DeathKind::Water) if count == 0 => TILE_DIE_WATER_BASE + 2,
+                    Some(DeathKind::Water) => TILE_DIE_WATER_BASE + idx,
+                    Some(DeathKind::OtherBackground) if self.y_speed <= DIE_OTHER[1] => {
+                        TILE_DIE_OTHER[0]
+                    }
+                    Some(DeathKind::OtherBackground) if count < DIE_OTHER[2] => {
+                        TILE_DIE_OTHER[1 + count as usize % 2]
+                    }
+                    Some(DeathKind::OtherBackground) => TILE_DIE_OTHER[3],
+                    Some(DeathKind::Enemy) | None => TILE_DIE_BASE + idx,
+                })
             }
         }
     }
 
     /// Returns the stand / still / begin frame's tile index.
     fn tile_for_stand(&self) -> u16 {
-        if self.x_speed == 0 {
+        if let Some(frame) = self.landing_frame() {
+            TILE_LANDING[frame]
+        } else if self.x_speed == 0 && self.y_speed != 0 {
+            match self.y_speed {
+                n if n < 0 => TILE_LOOK_UP,
+                n if n < LOOK_SPEEDS[2] => TILE_LOOK_DOWN,
+                _ => TILE_SQUAT,
+            }
+        } else if self.x_speed == 0 && self.state_count >= IDLE_TICKS[1] {
+            self.tile_for_waiting()
+        } else if self.x_speed == 0 {
             match self.info1 {
+                _ if self.state_count >= IDLE_TICKS[0] => TILE_STAND_MIDDLE,
                 d if d < 0 => TILE_STAND_LEFT,
                 d if d > 0 => TILE_STAND_RIGHT,
                 _ => TILE_STAND_MIDDLE,
@@ -1087,6 +1253,29 @@ impl PlayerEntity {
         }
     }
 
+    /// Returns the frame of the running landing animation, if any.
+    fn landing_frame(&self) -> Option<usize> {
+        let frame = usize::try_from(self.state_count - LANDING_START).ok()?;
+        (self.state == PlayerStateKind::Stand && frame < TILE_LANDING.len()).then_some(frame)
+    }
+
+    /// Returns the tile for a player who has not touched the keys for a while.
+    fn tile_for_waiting(&self) -> u16 {
+        let tick = self.state_count - IDLE_TICKS[3];
+        match self.idle_message {
+            _ if tick < 0 => TILE_WAIT,
+            // Looks around for Jill.
+            0 => match tick % 6 {
+                0 | 1 => TILE_LOOK_UP,
+                2 | 3 => TILE_STAND_MIDDLE,
+                _ => TILE_LOOK_DOWN,
+            },
+            1 => TILE_LOOK_UP,
+            2 => TILE_LOOK_DOWN,
+            _ => TILE_WAIT,
+        }
+    }
+
     /// Returns the jumping frame's tile index.
     ///
     /// Mirrors `msgDrawJumping`: while rising (`sub_state < SUBSTATE_VALUE_TO_FALL`)
@@ -1094,21 +1283,14 @@ impl PlayerEntity {
     /// bobble the player either shows the fall silhouette (positive y_speed)
     /// or the third frame of the directional jump (still rising).
     fn tile_for_jumping(&self) -> u16 {
-        if self.sub_state >= SUBSTATE_VALUE_TO_FALL && self.y_speed > 0 {
-            return TILE_FALL;
-        }
+        let falling = self.sub_state >= SUBSTATE_VALUE_TO_FALL && self.y_speed > 0;
         let frame = self.sub_state.clamp(0, 2) as u16;
-        // Fall back to `info1` (last facing) when `x_speed` is zero so the
-        // jump sprite preserves facing even when no horizontal key is held
-        // this tick.  Mirrors the stand-frame selector's facing fallback.
-        let facing = if self.x_speed != 0 {
-            self.x_speed
-        } else {
-            self.info1
-        };
-        match facing {
-            d if d < 0 => TILE_JUMP_LEFT_BASE + frame,
-            d if d > 0 => TILE_JUMP_RIGHT_BASE + frame,
+        match self.x_speed.signum() {
+            -1 if falling => TILE_FALL_LEFT_RIGHT[0],
+            1 if falling => TILE_FALL_LEFT_RIGHT[1],
+            _ if falling => TILE_FALL,
+            -1 => TILE_JUMP_LEFT_BASE + frame,
+            1 => TILE_JUMP_RIGHT_BASE + frame,
             _ => TILE_JUMP_MIDDLE_BASE + frame,
         }
     }
@@ -1687,6 +1869,138 @@ mod tests {
         assert_eq!(player.y_speed(), -JUMP_INIT_SIZE_FOR_CLIMB);
     }
 
+    /// Test helper: returns an 8x8 grid of air above ground that starts at `row`.
+    fn grid_with_ground(row: usize) -> BackgroundGrid {
+        let mut grid = synthetic_grid(8, 8, CellKind::Air);
+        for x in 0..8 {
+            *grid.get_mut(x, row).unwrap() = Box::new(TestCell {
+                kind: CellKind::Solid,
+            });
+        }
+        grid
+    }
+
+    /// Test helper: ticks `player` once on `grid` and returns the tile it shows.
+    fn tick_tile(player: &mut PlayerEntity, grid: &BackgroundGrid, input: &ActiveInput) -> u16 {
+        player.update(
+            input,
+            &RuntimeState::new(),
+            grid,
+            &mut MessageDispatcher::new(),
+        );
+        player.current_tile().expect("the player is always visible")
+    }
+
+    /// Unit under test: sprites of a standing player.
+    ///
+    /// Preconditions: Jill stands on solid ground, facing right.
+    ///
+    /// Invariants asserted: Up looks up; Down first looks down, then squats;
+    /// without keys she faces the player, crosses her arms, and starts over
+    /// after the idle animation.
+    #[test]
+    fn standing_player_looks_around_and_gets_bored() {
+        let grid = grid_with_ground(4);
+        let mut player = make_player(16, 48);
+        player.info1 = 1;
+        let press = |command| ActiveInput::from_iter([command]);
+        let idle = ActiveInput::new();
+        assert_eq!(tick_tile(&mut player, &grid, &press(InputCommand::Up)), 19);
+        assert_eq!(
+            tick_tile(&mut player, &grid, &press(InputCommand::Duck)),
+            18
+        );
+        assert_eq!(
+            tick_tile(&mut player, &grid, &press(InputCommand::Duck)),
+            61
+        );
+        let tiles: Vec<u16> = (1..=302)
+            .map(|_| tick_tile(&mut player, &grid, &idle))
+            .collect();
+        assert_eq!(
+            [tiles[0], tiles[30], tiles[200], tiles[301]],
+            [21, 16, 17, 21]
+        );
+    }
+
+    /// Unit under test: the landing animation.
+    ///
+    /// Preconditions: Jill falls two rows onto solid ground.
+    ///
+    /// Invariants asserted: without keys the five landing frames play once,
+    /// with dust under the middle three; with a direction held she runs on at
+    /// once.
+    #[test]
+    fn landing_plays_its_frames_unless_running() {
+        let grid = grid_with_ground(5);
+        let mut player = make_player(16, 16);
+        while player.state() != PlayerStateKind::Stand || player.state_count == 0 {
+            tick_tile(&mut player, &grid, &ActiveInput::new());
+        }
+        let mut frames = Vec::new();
+        while player.landing_frame().is_some() {
+            frames.push((player.current_tile().unwrap(), player.draw_multi().len()));
+            tick_tile(&mut player, &grid, &ActiveInput::new());
+        }
+        assert_eq!(frames, [(60, 1), (61, 2), (61, 2), (60, 2), (60, 1)]);
+
+        let mut runner = make_player(16, 16);
+        let right = ActiveInput::from_iter([InputCommand::MoveRight]);
+        for _ in 0..20 {
+            tick_tile(&mut runner, &grid, &right);
+            assert_eq!(runner.landing_frame(), None);
+        }
+    }
+
+    /// Unit under test: the death animations of water and spikes.
+    ///
+    /// Preconditions: Jill's feet are in row 3 when the hazard kills her.
+    ///
+    /// Invariants asserted: in water she floats on the row's top edge and
+    /// shows the water tiles; on spikes she is thrown up, twitches and lies
+    /// still below; both end in one restart.
+    #[test]
+    fn hazard_deaths_have_their_own_animation() {
+        for (kind, tiles) in [
+            (DeathKind::Water, &[66, 64, 65, 66, 67, 68, 69][..]),
+            (DeathKind::OtherBackground, &[66, 72, 73, 72, 74]),
+        ] {
+            let grid = synthetic_grid(8, 64, CellKind::Air);
+            let restarts = Arc::new(Mutex::new(Vec::new()));
+            let mut dispatcher = MessageDispatcher::new();
+            dispatcher.subscribe(
+                MessageType::DieRestartLevel,
+                Box::new(Recorder(Arc::clone(&restarts))),
+            );
+            let mut player = make_player(16, 20);
+            player.on_kill(1, kind);
+            let mut seen = vec![player_tile_after_kill(&mut player, &grid, &mut dispatcher)];
+            for _ in 0..40 {
+                player.update(
+                    &ActiveInput::new(),
+                    &RuntimeState::new(),
+                    &grid,
+                    &mut dispatcher,
+                );
+                seen.push(player.current_tile().unwrap());
+            }
+            seen.dedup();
+            seen.retain(|tile| tiles.contains(tile));
+            assert!(tiles.iter().all(|tile| seen.contains(tile)), "{seen:?}");
+            assert_eq!(restarts.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// Test helper: runs the tick that starts the death and returns its tile.
+    fn player_tile_after_kill(
+        player: &mut PlayerEntity,
+        grid: &BackgroundGrid,
+        dispatcher: &mut MessageDispatcher,
+    ) -> u16 {
+        player.update(&ActiveInput::new(), &RuntimeState::new(), grid, dispatcher);
+        player.current_tile().unwrap()
+    }
+
     /// Unit under test: `on_kill` followed by enough ticks dispatches
     /// `DieRestartLevel`.
     ///
@@ -1694,8 +2008,8 @@ mod tests {
     /// [`DeathKind::Enemy`]; the dispatcher records every delivered message.
     ///
     /// Invariants asserted: state transitions to [`PlayerStateKind::Die`] on
-    /// the next update; the die-burst dispatches exactly
-    /// [`NB_COLORED_BULLET`] `CreateObject` messages; after
+    /// the next update; the burst spawns coloured
+    /// balls; after
     /// [`STATECOUNT_MAX_TO_RESTART_GAME`] further ticks a `DieRestartLevel`
     /// message is delivered.
     #[test]
@@ -1725,12 +2039,17 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(t, _)| matches!(t, MessageType::CreateObject))
+            .filter(|(_, p)| {
+                matches!(
+                    p,
+                    MessagePayload::SpawnAt {
+                        object_type: scatter_particle::SCATTER_PARTICLE_TYPE,
+                        ..
+                    }
+                )
+            })
             .count();
-        assert_eq!(
-            create_count as i32, NB_COLORED_BULLET,
-            "die burst must dispatch exactly NB_COLORED_BULLET CreateObject messages"
-        );
+        assert!(create_count > 0, "the death must spawn coloured balls");
 
         // Subsequent ticks accumulate state_count; after STATECOUNT_MAX one
         // DieRestartLevel must arrive.

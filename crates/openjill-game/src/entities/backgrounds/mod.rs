@@ -190,12 +190,12 @@ mod tests {
     /// does **not** send it directly; a fresh player.
     ///
     /// Invariants asserted: the player's recorded death classification is
-    /// [`DeathKind::OtherBackground`]; the cell does not dispatch
+    /// [`DeathKind::Water`]; the cell does not dispatch
     /// `DieRestartLevel` directly (the player's `Die` sub-state drives that
     /// after the die animation completes, so the level transition overlay
     /// waits for the death animation instead of starting on the touch frame).
     #[test]
-    fn kill_lava_on_player_touch_arms_other_background_kill() {
+    fn kill_lava_on_player_touch_arms_water_kill() {
         let cache = AssetCache::synthetic();
         let mut cell = KillLavaBackground::for_map_code(0, &cache.dma);
         let mut player = make_player_at(0, 0);
@@ -209,8 +209,8 @@ mod tests {
         );
         assert_eq!(
             player.death_kind(),
-            Some(DeathKind::OtherBackground),
-            "lava death must classify as OtherBackground"
+            Some(DeathKind::Water),
+            "lava death must classify as Water"
         );
     }
 
