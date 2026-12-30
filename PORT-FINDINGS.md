@@ -179,6 +179,15 @@ Findings are grouped by area, not chronology, and link back to the
   again in `msgDraw`. The port does both steps in `tick_die`. Look for state
   changes in `msgDraw` before porting an animation.
 
+### Pickups are smaller than a tile
+
+- **Symptom**: apples (12x12), knives (10x10) and red keys (16x8) were picked up
+  from up to eight pixels too far away.
+- **Root cause**: `width.max(BLOCK_SIZE)` was meant as a fallback for records
+  without a size, but also grew every small object.
+- **Resolution**: these three use the size in the file. Use `max` only for types
+  that really have records of size zero (type 26).
+
 ### Deliberate differences from the Java reference
 
 - A blade pauses for one tick when it breaks a wall.
@@ -189,8 +198,10 @@ Findings are grouped by area, not chronology, and link back to the
   configured number on random ones).
 - The panel names the weapon that a throw would use now (Java: the item picked
   up last).
-- Message bar texts stay for 72 ticks in one color. Java uses 10 to 47 ticks and
-  a color per message; 10 ticks are half a second.
+- F1 opens the instructions. Java only promises it ("Press F1 for help").
+- `G` toggles the port's god mode on every press and, as in Java, gives a gem on
+  every third one.
+- An empty name in the high-score table is stored as "JILL" (Java: not at all).
 - A locked door names its key on every try (Java: once per door type).
 - Each hit gives 30 ticks of immunity, and falling out of the map restarts the
   level.

@@ -105,7 +105,19 @@ Opens the game window. (With the project [Taskfile](https://taskfile.dev),
 | `G`                    | Toggle invincibility ("god mode", a playtest cheat) |
 | `Q`                    | Quit (asks first inside a level)    |
 | `P`                    | Pause and continue                  |
+| `F1`                   | In a level: show the instructions   |
 | First letter / digit   | In a menu: select that entry / save slot |
+
+## Level cheats
+
+Type the letter three times inside a level:
+
+| Key | Effect                                              |
+|-----|-----------------------------------------------------|
+| `X` | Full health, a red key, and no damage from enemies until the next level |
+| `G` | One gem (each press also toggles "god mode")        |
+| `H` | One high jump                                       |
+| `I` | Outline invisible objects, such as triggers         |
 
 ## Title-screen cheats
 
@@ -181,9 +193,6 @@ game runs silently. Background music (`*.DDT`) is not played; see below.
 - The **sound-effect-to-event mapping** is only partial: the player cues
   (jump, fire, hurt, die) are mapped; the rest await reverse-engineering of the
   original executable (tracked in issue #209).
-- Small things the Java engine has and this port does not: the door-opening
-  animation, the "Press F1 for help" text (F1 does nothing there either), the
-  item, gem and high-jump cheat keys, and the look of the high-score table.
 - There is **no automated full playthrough**; level-completion correctness is
   validated by manual playtest plus an integration smoke test.
 - Parity with the Java OpenJill engine is argued **structurally** (round-trip
